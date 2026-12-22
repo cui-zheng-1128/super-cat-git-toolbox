@@ -1,0 +1,130 @@
+.branches-header {
+  padding: 0 10px 0 8px;
+}
+
+.branches-header .pane-title {
+  padding-left: 6px;
+}
+
+.search-input {
+  width: 100%;
+  margin: 0 0 8px 0;
+  padding: 5px 8px;
+  border: 1px solid var(--vscode-input-border, transparent);
+  border-radius: 3px;
+  outline: none;
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  font: inherit;
+}
+
+.search-input:focus {
+  border-color: var(--vscode-focusBorder);
+}
+
+.search-input:disabled {
+  opacity: 0.5;
+}
+
+.branch-more {
+  display: flex;
+  justify-content: center;
+  padding: 8px 10px 10px 10px;
+  flex: none;
+}
+
+.branch-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.branch-item:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.branch-item.selected {
+  background: var(--vscode-list-inactiveSelectionBackground, rgba(55, 148, 255, 0.16));
+  color: var(--vscode-list-inactiveSelectionForeground, inherit);
+}
+
+.branch-item.selected:focus,
+.branch-list:focus-within .branch-item.selected {
+  background: var(--vscode-list-activeSelectionBackground, rgba(55, 148, 255, 0.28));
+  color: var(--vscode-list-activeSelectionForeground, inherit);
+}
+
+.branch-item.local {
+  color: var(--muted);
+  cursor: default;
+}
+
+.branch-item.local .branch-icon {
+  opacity: 0.5;
+}
+
+.branch-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 本地来源标签和远程或上游来源标签使用不同的主题颜色。 */
+.pill.local {
+  background: color-mix(in srgb, var(--vscode-testing-iconPassed, #73c991) 18%, transparent);
+  color: var(--vscode-testing-iconPassed, #73c991);
+  opacity: 1;
+}
+
+.pill.remote {
+  background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 18%, transparent);
+  color: var(--vscode-charts-blue, #3794ff);
+}
+
+.progress {
+  flex: none;
+  font-size: 11px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.progress.running {
+  color: var(--vscode-progressBar-background, #3794ff);
+}
+
+.progress.done {
+  color: var(--vscode-testing-iconPassed, #73c991);
+}
+
+.progress.error {
+  color: var(--vscode-errorForeground, #f48771);
+}
+
+.link-button {
+  border: 0;
+  background: transparent;
+  color: var(--vscode-textLink-foreground, #3794ff);
+}
+
+.link-button:hover {
+  text-decoration: underline;
+}
+
+.pull-button {
+  margin-left: auto;
+  border: 0;
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+}
+
+.pull-button:hover:not(:disabled) {
+  background: var(--vscode-button-hoverBackground);
+}

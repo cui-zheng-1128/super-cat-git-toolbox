@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.vsix
+*.tsbuildinfo
+
+# Test and coverage output
+coverage/
+.nyc_output/
+.vscode-test/
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Local environment files and secrets
+.env
+.env.*
+!.env.example
+
+# Local editor settings (keep the shared launch configuration)
+.vscode/*
+!.vscode/launch.json
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini

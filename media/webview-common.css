@@ -1,0 +1,139 @@
+:root {
+  --timeline-blue: var(--vscode-charts-blue, #3794ff);
+  --timeline-green: var(--vscode-charts-green, #73c991);
+  --timeline-purple: var(--vscode-charts-purple, #b180d7);
+  --timeline-yellow: var(--vscode-charts-yellow, #e2c08d);
+  --timeline-red: var(--vscode-charts-red, #f14c4c);
+  --muted: var(--vscode-descriptionForeground, rgba(204, 204, 204, 0.72));
+  --border: var(--vscode-widget-border, rgba(128, 128, 128, 0.28));
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size, 13px);
+}
+
+.branch-icon,
+.repo-icon,
+.pr-icon,
+.run-icon,
+.notice-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--vscode-icon-foreground, currentColor);
+}
+
+.branch-icon .codicon,
+.file-icon .codicon,
+.folder-icon .codicon,
+.icon-btn .codicon,
+.issue-icon .codicon,
+.notice-icon .codicon,
+.pr-icon .codicon,
+.repo-icon .codicon,
+.run-icon .codicon,
+.twisty .codicon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  font-size: 16px;
+  line-height: 16px;
+}
+
+.spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  font-size: 14px;
+  line-height: 1;
+  flex: none;
+}
+
+/* 图标按钮和上下文菜单在所有 Webview 中共用一套全局视觉定义。 */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--vscode-icon-foreground, currentColor);
+  cursor: pointer;
+  flex: none;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
+}
+
+.icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.context-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 210px;
+  max-width: 340px;
+  padding: 4px;
+  border-radius: 6px;
+  border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, transparent));
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background));
+  color: var(--vscode-menu-foreground, var(--vscode-foreground));
+  box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+}
+
+.menu-item {
+  padding: 5px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.35;
+  white-space: normal;
+}
+
+.menu-item:hover:not(.disabled) {
+  background: var(--vscode-menu-selectionBackground, var(--vscode-list-activeSelectionBackground));
+  color: var(--vscode-menu-selectionForeground, var(--vscode-list-activeSelectionForeground));
+}
+
+.menu-item.disabled {
+  color: var(--vscode-disabledForeground, rgba(204, 204, 204, 0.45));
+  cursor: default;
+  pointer-events: none;
+}
+
+.menu-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--vscode-menu-separatorBackground, var(--vscode-widget-border, rgba(128, 128, 128, 0.25)));
+}
+
+.menu-item.danger,
+.menu-item.danger:hover:not(.disabled) {
+  color: var(--vscode-errorForeground, #f14c4c);
+}
+
+.menu-item.disabled.danger {
+  color: var(--vscode-errorForeground, #f14c4c);
+  opacity: 0.5;
+}

@@ -1,0 +1,318 @@
+:root {
+  --rail-x: 8px;
+  --tree-base: 22px;
+  --indent-step: 16px;
+  --change-added: var(--timeline-green);
+  --change-modified: var(--timeline-yellow);
+  --change-deleted: var(--vscode-disabledForeground, #757575);
+}
+
+.branch-row {
+  padding-left: 2px;
+}
+
+.branch-row .branch-icon {
+  margin: 0 4px 0 2px;
+  color: var(--vscode-icon-foreground, #8c8c8c);
+}
+
+.branch-row.has-current .branch-icon {
+  color: var(--timeline-green);
+}
+
+.branch-row .label {
+  font-weight: 500;
+}
+
+.branch-children {
+  position: relative;
+}
+
+.repo-row {
+  padding-left: 30px;
+}
+
+.repo-row .repo-icon {
+  margin-right: 4px;
+}
+
+.repo-row.current .repo-icon {
+  color: var(--timeline-green);
+}
+
+.repo-row .repo-icon .file-icon-img,
+.repo-row .repo-icon .file-icon-mask,
+.repo-row .repo-icon .file-icon-font {
+  width: 16px;
+  height: 16px;
+}
+
+.timeline {
+  position: relative;
+  margin-left: 32px;
+}
+
+.timeline-rail {
+  position: absolute;
+  left: calc(var(--rail-x) - 0.75px);
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--timeline-blue);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.timeline-row.rail-first .timeline-rail {
+  top: 11px;
+}
+
+.timeline-row.rail-last .timeline-rail {
+  bottom: 11px;
+}
+
+.timeline-dot {
+  position: absolute;
+  left: calc(var(--rail-x) - 4.5px);
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  margin-top: -4.5px;
+  border-radius: 50%;
+  background: var(--timeline-blue);
+  z-index: 1;
+  pointer-events: none;
+}
+
+.timeline-dot.ring {
+  background: var(--vscode-sideBar-background, #181818);
+  border: 2px solid var(--timeline-blue);
+}
+
+.timeline-dot.uncommitted.ring {
+  border-color: var(--timeline-yellow);
+}
+
+.timeline-main {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  margin-left: calc(var(--rail-x) + 12px);
+  padding-right: 8px;
+}
+
+.commit-text {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+}
+
+.commit-subject {
+  flex: 0 1 auto;
+  color: var(--vscode-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-row.selected .commit-subject {
+  color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+}
+
+.commit-author {
+  flex: 0 1 auto;
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-row.selected .commit-author {
+  color: inherit;
+  opacity: 0.78;
+}
+
+.commit-toggle {
+  margin-left: 4px;
+  color: var(--vscode-icon-foreground, currentColor);
+  opacity: 0;
+}
+
+.commit-row:hover .commit-toggle,
+.commit-row:focus-within .commit-toggle,
+.commit-row.expanded .commit-toggle,
+.timeline-row.selected .commit-toggle {
+  opacity: 1;
+}
+
+.timeline-row.selected .icon-btn {
+  color: var(--vscode-list-activeSelectionForeground, currentColor);
+}
+
+.tree-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--vscode-tree-indentGuidesStroke, rgba(128, 128, 128, 0.34));
+  pointer-events: none;
+  z-index: 0;
+}
+
+.tree-content {
+  padding-right: 8px;
+}
+
+.folder-row .twisty {
+  margin-right: 2px;
+}
+
+.folder-row .label,
+.file-row .label {
+  flex: 1;
+}
+
+.file-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-right: 4px;
+  flex: none;
+  color: var(--vscode-icon-foreground, currentColor);
+}
+
+.file-icon-img,
+.repo-icon .file-icon-img {
+  display: block;
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+}
+
+.file-icon-mask,
+.repo-icon .file-icon-mask {
+  display: block;
+  width: 16px;
+  height: 16px;
+  background-color: currentColor;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  flex: none;
+}
+
+.file-icon-font,
+.repo-icon .file-icon-font {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  font-family: var(--file-icon-font, var(--vscode-font-family));
+  font-size: var(--file-icon-font-size, 150%);
+  font-weight: normal;
+  font-style: normal;
+  line-height: 1;
+  flex: none;
+}
+
+.file-actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  opacity: 0;
+  flex: none;
+  margin-left: auto;
+}
+
+.file-row:hover .file-actions,
+.file-row:focus-within .file-actions,
+.file-row.selected .file-actions {
+  opacity: 1;
+}
+
+.status {
+  flex: none;
+  width: 14px;
+  margin-left: 4px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.status-A,
+.status-C,
+.status-\? {
+  color: var(--timeline-green);
+}
+
+.status-M {
+  color: var(--timeline-yellow);
+}
+
+.status-D {
+  color: var(--timeline-red);
+}
+
+.status-R {
+  color: var(--vscode-charts-blue, #4daafc);
+}
+
+.file-row.tone-added {
+  --change-color: var(--change-added);
+}
+
+.file-row.tone-modified {
+  --change-color: var(--change-modified);
+}
+
+.file-row.tone-deleted {
+  --change-color: var(--change-deleted);
+}
+
+.file-row[class*="tone-"] .label,
+.file-row[class*="tone-"] .status {
+  color: var(--change-color);
+}
+
+.notice-row .timeline-main {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.spinner {
+  margin-right: 5px;
+}
+
+.issue-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  color: var(--vscode-errorForeground, var(--muted));
+  white-space: normal;
+  cursor: default;
+}
+
+.issue-row .issue-icon {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.empty-state {
+  padding: 12px 10px;
+  color: var(--muted);
+}

@@ -1,0 +1,124 @@
+html,
+body {
+  min-height: 100%;
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  color: var(--vscode-sideBar-foreground, var(--vscode-foreground));
+  line-height: 1.35;
+  overflow-x: hidden;
+}
+
+#app {
+  padding: 1px 0 8px 0;
+  user-select: none;
+}
+
+.row,
+.timeline-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 22px;
+  height: 22px;
+  cursor: pointer;
+  outline: none;
+}
+
+.row {
+  white-space: nowrap;
+}
+
+.row:hover,
+.timeline-row:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.row:focus-visible,
+.branch-item:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+.row.selected,
+.timeline-row.selected {
+  background: var(--vscode-list-activeSelectionBackground);
+  color: var(--vscode-list-activeSelectionForeground, var(--vscode-sideBar-foreground));
+}
+
+.tree-content {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  z-index: 1;
+}
+
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.description {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  margin-left: 7px;
+  font-size: 12px;
+  flex: 0 1 auto;
+}
+
+.row.selected .description {
+  color: inherit;
+  opacity: 0.8;
+}
+
+.repo-row .description {
+  margin-left: 6px;
+}
+
+.repo-actions,
+.row-actions {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+  padding-right: 3px;
+  flex: none;
+  gap: 1px;
+}
+
+.repo-row .repo-icon {
+  color: var(--vscode-icon-foreground, #8c8c8c);
+}
+
+.twisty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--vscode-icon-foreground, currentColor);
+  transition: transform 80ms linear;
+}
+
+.twisty.open .codicon {
+  transform: rotate(90deg);
+}
+
+.repo-row .twisty {
+  margin-right: 0;
+}
+
+.notice-row {
+  cursor: default;
+}
+
+.notice-row:hover {
+  background: transparent;
+}

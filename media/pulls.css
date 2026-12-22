@@ -1,0 +1,71 @@
+.view-message {
+  padding: 10px 10px 8px 20px;
+  color: var(--muted);
+  line-height: 1.45;
+  white-space: normal;
+}
+
+/* 仓库行与本地分支视图的分支行保持一致：折叠箭头位于 2px，文件夹图标位于 20px。 */
+.repo-icon,
+.pr-icon,
+.run-icon,
+.notice-icon,
+.twisty {
+  margin-right: 4px;
+}
+
+.repo-row .repo-icon {
+  margin: 0 4px 0 2px;
+}
+
+.pr-icon {
+  color: var(--vscode-icon-foreground, #8c8c8c);
+}
+
+.run-row.tone-green .run-icon {
+  color: var(--timeline-green);
+}
+
+.run-row.tone-red .run-icon {
+  color: var(--timeline-red);
+}
+
+.run-row.tone-purple .run-icon {
+  color: var(--timeline-purple);
+}
+
+.run-row.tone-yellow .run-icon {
+  color: var(--timeline-yellow);
+}
+
+.run-row.tone-muted .run-icon {
+  color: var(--vscode-disabledForeground, #8c8c8c);
+}
+
+.run-row .tree-content {
+  padding-right: 8px;
+}
+
+.run-row .description {
+  margin-left: auto;
+  padding-left: 7px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+}
+
+.notice-icon {
+  color: var(--vscode-icon-foreground, #8c8c8c);
+}
+
+.spinner {
+  margin-right: 4px;
+}
+
+.notice-label {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}

@@ -1,0 +1,558 @@
+{
+  "name": "super-cat-git-toolbox",
+  "displayName": "Super Cat's Git Toolbox",
+  "description": "Super Cat knows how to use Git, and here is its toolbox.",
+  "version": "1.0.0",
+  "publisher": "super-cat-1128",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cui-zheng-1128/super-cat-git-toolbox.git"
+  },
+  "icon": "media/icon.png",
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "categories": [
+    "SCM Providers"
+  ],
+  "main": "./dist/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "scripts": {
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "npm run clean && tsc -p .",
+    "typecheck": "tsc -p . --noEmit",
+    "lint": "eslint src test",
+    "test": "npm run build && node --test \"test/*.test.cjs\"",
+    "test:host": "npm run build && node test/run-host-smoke.cjs",
+    "vscode:prepublish": "npm run build"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.15.0",
+    "@types/vscode": "~1.96.0",
+    "@vscode/codicons": "^0.0.46-24",
+    "@vscode/test-electron": "^4.0.0",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
+    "typescript": "^6.0.0",
+    "typescript-eslint": "^8.77.0"
+  },
+  "contributes": {
+    "configuration": {
+      "title": "Super Cat's Git Toolbox",
+      "properties": {
+        "superCat.defaultBranch": {
+          "type": "string",
+          "default": "main",
+          "description": "Default branch used for grouping, branch-specific history, and checkout before branch deletion.",
+          "scope": "window"
+        },
+        "superCat.logLevel": {
+          "type": "string",
+          "enum": [
+            "off",
+            "error",
+            "warn",
+            "info",
+            "debug"
+          ],
+          "enumDescriptions": [
+            "Disable logs.",
+            "Only failures.",
+            "Failures and recoverable warnings.",
+            "User-visible operations, state-changing checks, warnings and failures.",
+            "Also log Git commands, HTTP requests, Webview updates and polling details."
+          ],
+          "default": "info",
+          "description": "Log verbosity for the Super Cat's Git Toolbox output channel. Logs stay in the Output panel for the current session. Credentials and tokens are masked.",
+          "scope": "window"
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "superCat",
+          "title": "Super Cat's Git Toolbox",
+          "icon": "media/activitybar.png"
+        }
+      ]
+    },
+    "views": {
+      "superCat": [
+        {
+          "id": "superCat.branches",
+          "name": "Local Branches",
+          "type": "webview"
+        },
+        {
+          "id": "superCat.pullRequests",
+          "name": "Pull Requests",
+          "type": "webview"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "superCat.refresh",
+        "title": "Refresh Workspace",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "superCat.refreshPullRequests",
+        "title": "Refresh Pull Requests",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "superCat.showPullRequests",
+        "title": "View Pull Requests",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(git-pull-request)"
+      },
+      {
+        "command": "superCat.openDiff",
+        "title": "Open File Difference",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.git.checkout",
+        "title": "git checkout",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(sign-in)"
+      },
+      {
+        "command": "superCat.createBranches",
+        "title": "New Branch",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(add)"
+      },
+      {
+        "command": "superCat.pullRemoteBranch",
+        "title": "Pull remote branch",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "superCat.showConflicts",
+        "title": "⚠️ Resolve Conflicts",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.addBranchRepos",
+        "title": "Add to Repositories…",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.deleteBranchEverywhere",
+        "title": "Delete Branch Everywhere…",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.showRepoPullRequest",
+        "title": "View Pull Request",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.git.pull",
+        "title": "git pull",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(repo-pull)"
+      },
+      {
+        "command": "superCat.git.deleteBranch",
+        "title": "Delete Branch Here…",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "superCat.git.commit",
+        "title": "git commit",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(git-commit)"
+      },
+      {
+        "command": "superCat.git.rebase",
+        "title": "git rebase",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(versions)"
+      },
+      {
+        "command": "superCat.git.merge",
+        "title": "Merge into Current Branch…",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(git-merge)"
+      },
+      {
+        "command": "superCat.git.cherryPick",
+        "title": "Cherry Pick to Current Branch",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.commitAll",
+        "title": "Commit All…",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.git.pushMenu",
+        "title": "git push",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(repo-push)"
+      },
+      {
+        "command": "superCat.stopRefresh",
+        "title": "Stop Refreshing",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(sync~spin)"
+      },
+      {
+        "command": "superCat.stopPullRequests",
+        "title": "Stop Loading PRs",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(sync~spin)"
+      },
+      {
+        "command": "superCat.expandBranches",
+        "title": "Expand All",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(expand-all)"
+      },
+      {
+        "command": "superCat.collapseBranches",
+        "title": "Collapse All",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(collapse-all)"
+      },
+      {
+        "command": "superCat.loadCommits",
+        "title": "Load Branch Commits",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.expandPullRequests",
+        "title": "Expand All",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(expand-all)"
+      },
+      {
+        "command": "superCat.collapsePullRequests",
+        "title": "Collapse All",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(collapse-all)"
+      },
+      {
+        "command": "superCat.expandPullGroups",
+        "title": "Expand Workflows",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(expand-all)"
+      },
+      {
+        "command": "superCat.collapsePullGroups",
+        "title": "Collapse Workflows",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(collapse-all)"
+      },
+      {
+        "command": "superCat.openFile",
+        "title": "Open File",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "superCat.git.revertFile",
+        "title": "Revert",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "superCat.revertAll",
+        "title": "Discard All Changes…",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.resetSoft",
+        "title": "Reset Soft to Here…",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.resetHard",
+        "title": "Reset Hard to Here…",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.copyCommitMessage",
+        "title": "Copy Commit Message",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.copyBranchName",
+        "title": "Copy Branch Name",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.loadCommitChanges",
+        "title": "Load Commit Changes",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.expandCommit",
+        "title": "Expand All Changed Files",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(expand-all)"
+      },
+      {
+        "command": "superCat.collapseCommit",
+        "title": "Collapse Changed Files",
+        "category": "Super Cat's Git Toolbox",
+        "icon": "$(collapse-all)"
+      },
+      {
+        "command": "superCat.toggleCommitFolder",
+        "title": "Toggle Folder",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.loadWorkflows",
+        "title": "Load Workflow Runs",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.loadWorkflowRuns",
+        "title": "Load Runs",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.openLink",
+        "title": "Open on GitHub",
+        "icon": "$(globe)",
+        "category": "Super Cat's Git Toolbox"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "superCat.expandBranches",
+          "when": "view == superCat.branches && !superCat.branchesExpanded",
+          "group": "navigation@4"
+        },
+        {
+          "command": "superCat.collapseBranches",
+          "when": "view == superCat.branches && superCat.branchesExpanded",
+          "group": "navigation@4"
+        },
+        {
+          "command": "superCat.expandPullRequests",
+          "when": "view == superCat.pullRequests && superCat.hasPullRequests && !superCat.pullsExpanded",
+          "group": "navigation@1"
+        },
+        {
+          "command": "superCat.collapsePullRequests",
+          "when": "view == superCat.pullRequests && superCat.hasPullRequests && superCat.pullsExpanded",
+          "group": "navigation@1"
+        },
+        {
+          "command": "superCat.showConflicts",
+          "when": "view == superCat.branches && superCat.hasConflicts",
+          "group": "navigation@1"
+        },
+        {
+          "command": "superCat.createBranches",
+          "when": "view == superCat.branches",
+          "group": "navigation@2"
+        },
+        {
+          "command": "superCat.pullRemoteBranch",
+          "when": "view == superCat.branches",
+          "group": "navigation@3"
+        },
+        {
+          "command": "superCat.refresh",
+          "when": "view == superCat.branches && !superCat.refreshing",
+          "group": "navigation@5"
+        },
+        {
+          "command": "superCat.stopRefresh",
+          "when": "view == superCat.branches && superCat.refreshing",
+          "group": "navigation@5"
+        },
+        {
+          "command": "superCat.refreshPullRequests",
+          "when": "view == superCat.pullRequests && superCat.hasPullRequests && !superCat.loadingPulls",
+          "group": "navigation@3"
+        },
+        {
+          "command": "superCat.stopPullRequests",
+          "when": "view == superCat.pullRequests && superCat.loadingPulls",
+          "group": "navigation@3"
+        }
+      ],
+      "view/item/context": [],
+      "commandPalette": [
+        {
+          "command": "superCat.openDiff",
+          "when": "false"
+        },
+        {
+          "command": "superCat.showPullRequests",
+          "when": "false"
+        },
+        {
+          "command": "superCat.showRepoPullRequest",
+          "when": "false"
+        },
+        {
+          "command": "superCat.refreshPullRequests",
+          "when": "superCat.hasPullRequests"
+        },
+        {
+          "command": "superCat.git.checkout",
+          "when": "false"
+        },
+        {
+          "command": "superCat.git.pull",
+          "when": "false"
+        },
+        {
+          "command": "superCat.git.deleteBranch",
+          "when": "false"
+        },
+        {
+          "command": "superCat.git.commit",
+          "when": "false"
+        },
+        {
+          "command": "superCat.git.rebase",
+          "when": "false"
+        },
+        {
+          "command": "superCat.git.merge",
+          "when": "false"
+        },
+        {
+          "command": "superCat.git.cherryPick",
+          "when": "false"
+        },
+        {
+          "command": "superCat.git.pushMenu",
+          "when": "false"
+        },
+        {
+          "command": "superCat.stopRefresh",
+          "when": "false"
+        },
+        {
+          "command": "superCat.stopPullRequests",
+          "when": "false"
+        },
+        {
+          "command": "superCat.openFile",
+          "when": "false"
+        },
+        {
+          "command": "superCat.expandBranches",
+          "when": "false"
+        },
+        {
+          "command": "superCat.collapseBranches",
+          "when": "false"
+        },
+        {
+          "command": "superCat.loadCommits",
+          "when": "false"
+        },
+        {
+          "command": "superCat.expandPullRequests",
+          "when": "false"
+        },
+        {
+          "command": "superCat.collapsePullRequests",
+          "when": "false"
+        },
+        {
+          "command": "superCat.expandPullGroups",
+          "when": "false"
+        },
+        {
+          "command": "superCat.collapsePullGroups",
+          "when": "false"
+        },
+        {
+          "command": "superCat.addBranchRepos",
+          "when": "false"
+        },
+        {
+          "command": "superCat.deleteBranchEverywhere",
+          "when": "false"
+        },
+        {
+          "command": "superCat.commitAll",
+          "when": "false"
+        },
+        {
+          "command": "superCat.git.revertFile",
+          "when": "false"
+        },
+        {
+          "command": "superCat.revertAll",
+          "when": "false"
+        },
+        {
+          "command": "superCat.resetSoft",
+          "when": "false"
+        },
+        {
+          "command": "superCat.resetHard",
+          "when": "false"
+        },
+        {
+          "command": "superCat.copyCommitMessage",
+          "when": "false"
+        },
+        {
+          "command": "superCat.copyBranchName",
+          "when": "false"
+        },
+        {
+          "command": "superCat.loadCommitChanges",
+          "when": "false"
+        },
+        {
+          "command": "superCat.expandCommit",
+          "when": "false"
+        },
+        {
+          "command": "superCat.collapseCommit",
+          "when": "false"
+        },
+        {
+          "command": "superCat.toggleCommitFolder",
+          "when": "false"
+        },
+        {
+          "command": "superCat.loadWorkflows",
+          "when": "false"
+        },
+        {
+          "command": "superCat.loadWorkflowRuns",
+          "when": "false"
+        },
+        {
+          "command": "superCat.openLink",
+          "when": "false"
+        }
+      ]
+    }
+  }
+}

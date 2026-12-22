@@ -1,0 +1,14 @@
+.vscode/**
+.github/**
+src/**
+test/**
+.editorconfig
+.gitattributes
+.gitignore
+eslint.config.mjs
+tsconfig.json
+package-lock.json
+dist/**/*.map
+**/*.tsbuildinfo
+*.lnk
+*.vsix
