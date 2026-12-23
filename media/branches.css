@@ -36,8 +36,17 @@
   margin-right: 4px;
 }
 
+.repo-row .repo-icon.repo-success {
+  color: var(--timeline-green);
+}
+
 .repo-row.current .repo-icon {
   color: var(--timeline-green);
+}
+
+.repo-row .repo-icon.repo-failure,
+.repo-row.current .repo-icon.repo-failure {
+  color: var(--vscode-errorForeground, var(--timeline-red, #f14c4c));
 }
 
 .repo-row .repo-icon .file-icon-img,

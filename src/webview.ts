@@ -32,6 +32,8 @@ export type TimelineRowDto = {
   folderIcon?: FileIconDescriptor;
 };
 
+export type RepoOutcome = 'success' | 'failure';
+
 export type RepoDto = {
   id: string;
   root: string;
@@ -45,6 +47,7 @@ export type RepoDto = {
   canPull: boolean;
   expanded: boolean;
   loading: boolean;
+  outcome?: RepoOutcome;
   timelineKey?: string;
   folderIcon?: FileIconDescriptor;
   rows: TimelineRowDto[];
@@ -101,12 +104,12 @@ export type PullRowDto = {
   depth: number;
   expanded?: boolean;
   loading?: boolean;
+  refreshing?: boolean;
   icon?: string;
   tone?: PullRowTone;
   hasGroups?: boolean;
   groupsExpanded?: boolean;
   loaded?: boolean;
-  url?: string;
 };
 
 export type PullRequestsState = {
@@ -120,6 +123,9 @@ export type PullRequestsClientMessage =
   | { type: 'activatePull'; id: string }
   | { type: 'toggleWorkflow'; id: string }
   | { type: 'togglePullGroups'; id: string; expand: boolean }
+  | { type: 'refreshPull'; id: string }
+  | { type: 'refreshWorkflow'; id: string }
+  | { type: 'menuAction'; command: string; id: string }
   | { type: 'openLink'; id: string };
 
 export type PullRequestsHostMessage = { type: 'state'; state: PullRequestsState };

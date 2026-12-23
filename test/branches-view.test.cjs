@@ -305,3 +305,51 @@ test('should share Webview styles, helpers and host lifecycle without per-page d
     assert.ok(!/^\.icon-btn\s*\{/m.test(css), `${pageCss} must not redefine global icon buttons.`);
   }
 });
+
+test('should replace the folder icon with a green success check only while a repository reports success', () => {
+  const page = createBranchesPage();
+  const state = demoState();
+  state.branches[0].repos[0].outcome = 'success';
+  page.send({ type: 'state', state });
+  const html = page.html();
+  const rowStart = html.indexOf('data-node-id="branch:main:C:/repo"');
+  const row = html.slice(html.lastIndexOf('<div class="row repo-row', rowStart), html.indexOf('</div>', rowStart));
+  assert.ok(row.includes('class="repo-icon repo-success"'), 'The success check occupies the folder icon slot.');
+  assert.ok(row.includes('codicon-check'), 'The marker reuses the official Codicon check glyph.');
+  assert.equal((row.match(/class="repo-icon/g) || []).length, 1, 'Only one icon slot is rendered during the success flash.');
+  assert.ok(!row.includes('codicon-folder'), 'The folder icon is replaced rather than kept beside the check.');
+  assert.ok(row.indexOf('repo-success') < row.indexOf('<span class="label">'), 'The check stays before the repository name.');
+  const css = readFileSync(join(__dirname, '..', 'media', 'branches.css'), 'utf8');
+  assert.match(css, /\.repo-row \.repo-icon\.repo-success\s*\{[^}]*color:\s*var\(--timeline-green\)/);
+  assert.ok(!/\.repo-row \.repo-success\s*\{/.test(css), 'The success icon must not add extra width or margins.');
+
+  page.send({ type: 'state', state: demoState() });
+  assert.ok(!page.html().includes('repo-success'), 'The marker disappears as soon as the host clears the success state.');
+  assert.ok(page.html().includes('codicon-folder'), 'The folder icon returns once the success state clears.');
+});
+
+test('should replace the folder icon with a red failure cross for failed repository operations', () => {
+  const page = createBranchesPage();
+  const state = demoState();
+  state.branches[0].repos[0].outcome = 'failure';
+  page.send({ type: 'state', state });
+  const html = page.html();
+  const rowStart = html.indexOf('data-node-id="branch:main:C:/repo"');
+  const row = html.slice(html.lastIndexOf('<div class="row repo-row', rowStart), html.indexOf('</div>', rowStart));
+  assert.ok(row.includes('class="repo-icon repo-failure"'), 'The failure cross occupies the folder icon slot.');
+  assert.ok(row.includes('codicon-close'), 'The failure marker reuses the official Codicon close glyph.');
+  assert.ok(row.includes('title="Git operation failed"') && row.includes('aria-label="Git operation failed"'));
+  assert.equal((row.match(/class="repo-icon/g) || []).length, 1, 'Only one icon slot is rendered during the failure flash.');
+  assert.ok(!row.includes('codicon-folder'), 'The folder icon is replaced rather than kept beside the cross.');
+  assert.ok(row.indexOf('repo-failure') < row.indexOf('<span class="label">'), 'The cross stays before the repository name.');
+  const css = readFileSync(join(__dirname, '..', 'media', 'branches.css'), 'utf8');
+  assert.match(css, /\.repo-row \.repo-icon\.repo-failure,\s*\.repo-row\.current \.repo-icon\.repo-failure\s*\{[^}]*color:\s*var\(--vscode-errorForeground/);
+  const currentRule = css.indexOf('.repo-row.current .repo-icon {');
+  const failureRule = css.indexOf('.repo-row .repo-icon.repo-failure');
+  assert.ok(currentRule >= 0 && failureRule > currentRule, 'The failure color must override the green current-branch folder rule.');
+  assert.ok(!/\.repo-row \.repo-failure\s*\{/.test(css), 'The failure icon must not add extra width or margins.');
+
+  page.send({ type: 'state', state: demoState() });
+  assert.ok(!page.html().includes('repo-failure'), 'The marker disappears as soon as the host clears the failure state.');
+  assert.ok(page.html().includes('codicon-folder'), 'The folder icon returns once the failure state clears.');
+});

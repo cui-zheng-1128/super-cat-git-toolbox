@@ -143,7 +143,8 @@ function createVscodeMock(root, logLines, state) {
     authentication: { getSession: async () => state.githubSession },
     extensions: { all: [], onDidChange: () => disposable() },
     env: {
-      appName: 'Visual Studio Code', openExternal: async () => true,
+      appName: 'Visual Studio Code',
+      openExternal: async uri => { (state.openedUrls ??= []).push(String(uri)); return true; },
       clipboard: { writeText: async text => { state.clipboard = String(text); } }
     }
   };
@@ -655,8 +656,10 @@ test('should restrict Cherry Pick to other branches and apply the same eligibili
   await mock.registered.get('superCat.refresh')();
 
   const branchMenu = await menuFor('branch:main');
-  assert.deepEqual(Object.keys(branchMenu), ['showPullRequests', 'copyBranchName', 'addBranchRepos', 'deleteBranchEverywhere']);
-  assert.equal(branchMenu.showPullRequests.separatorAfter, true);
+  assert.deepEqual(Object.keys(branchMenu), ['fetchAllFromRemote', 'copyBranchName', 'addBranchRepos', 'deleteBranchEverywhere']);
+  assert.equal(branchMenu.fetchAllFromRemote.label, 'Fetch All from Remote');
+  assert.equal(branchMenu.fetchAllFromRemote.enabled, true);
+  assert.equal(branchMenu.fetchAllFromRemote.separatorAfter, true);
   assert.equal(branchMenu.copyBranchName.label, 'Copy Branch Name');
   assert.equal(branchMenu.copyBranchName.enabled, true);
   assert.equal(branchMenu.copyBranchName.separatorAfter, true);
@@ -927,55 +930,67 @@ test('should grow workflow rows by name, indent runs and toggle loaded PR rows t
     return current?.message === '' && current.rows.length === 2 && current.rows[0].kind === 'repo' && current.rows[1].kind === 'pr' ? current : undefined;
   }, 'PR list was not published to the PR level.');
   assert.deepEqual(shown.rows.map(row => [row.kind, row.label, row.expanded]), [['repo', 'demo', true], ['pr', '#12 Fix layout', false]], 'View PR opens repository groups to PR level with PR rows collapsed.');
-  assert.equal(state.pullView.title, 'Pull Requests · topic', 'The PR view title shows the branch whose pull requests are listed.');
+  assert.equal(state.pullView.title, 'Pull Requests', 'The PR view title never repeats source branch names.');
   assert.equal(requests.filter(path => path.includes('/actions/')).length, 0, 'Viewing PRs must not load workflows before a PR row is clicked.');
   const prRow = shown.rows.find(row => row.kind === 'pr');
-  assert.deepEqual([prRow.label, prRow.description, prRow.icon, prRow.tone, prRow.depth, prRow.expanded, prRow.hasGroups], ['#12 Fix layout', '→ main · open', 'git-pull-request', undefined, 1, false, false]);
-  assert.ok(!prRow.description.includes('topic'), 'PR rows do not repeat the source branch already shown in the view title.');
+  assert.deepEqual([prRow.label, prRow.description, prRow.icon, prRow.tone, prRow.depth, prRow.expanded, prRow.hasGroups], ['#12 Fix layout', '→ main · open', 'git-pull-request', 'green', 1, false, false]);
+  assert.ok(!prRow.description.includes('topic'), 'PR rows keep only the target branch and state.');
   assert.ok(!shown.rows.some(row => row.kind === 'workflow'));
   assert.equal(shown.rows.find(row => row.kind === 'repo').icon, 'folder-opened');
 
   state.sendPull({ type: 'activatePull', id: prRow.id });
   const loaded = await waitFor(() => {
     const current = latestPullState();
-    return current?.rows.filter(row => row.kind === 'workflow').length === 2 && current.rows.filter(row => row.kind === 'run').length === 5 ? current : undefined;
-  }, 'Clicking the PR row did not load workflows and expand them to runs.');
+    return current?.rows.filter(row => row.kind === 'workflow').length === 2 && current.rows.filter(row => row.kind === 'run').length === 0 ? current : undefined;
+  }, 'Clicking the PR row did not load workflows in their collapsed state.');
   const workflowRows = loaded.rows.filter(row => row.kind === 'workflow');
   assert.deepEqual(workflowRows.map(row => row.label), ['Build', 'Tests'], 'Workflows are sorted by name rather than run recency.');
-  assert.ok(workflowRows.every(row => row.depth === 2 && row.expanded === true && row.icon === undefined));
+  assert.ok(workflowRows.every(row => row.depth === 2 && row.expanded === false && row.icon === undefined), 'Workflow runs stay collapsed by default.');
   assert.ok(workflowRows.every(row => row.description === undefined), 'Workflow rows omit run counts and status wording.');
   const loadedPr = loaded.rows.find(row => row.kind === 'pr');
-  assert.deepEqual([loadedPr.expanded, loadedPr.hasGroups, loadedPr.groupsExpanded, loadedPr.loaded], [true, true, true, true]);
+  assert.deepEqual([loadedPr.expanded, loadedPr.hasGroups, loadedPr.groupsExpanded, loadedPr.loaded], [true, true, false, true]);
 
-  const runRows = loaded.rows.filter(row => row.kind === 'run');
-  assert.deepEqual(runRows.map(row => row.label), ['#6', '#5', '#3', '#4', '#2'], 'Each workflow shows only its three newest runs, newest first.');
-  assert.ok(!runRows.some(row => row.label === '#1'), 'Runs older than the newest three stay hidden.');
+  state.sendPull({ type: 'toggleWorkflow', id: workflowRows[0].id });
+  const buildLoaded = await waitFor(() => {
+    const current = latestPullState();
+    return current?.rows.filter(row => row.kind === 'run').length === 3 ? current : undefined;
+  }, 'Expanding the Build workflow did not show its cached runs.');
+  const runRows = buildLoaded.rows.filter(row => row.kind === 'run');
+  assert.deepEqual(runRows.map(row => row.label), ['#6', '#5', '#3'], 'Expanded workflows show only their three newest runs, newest first.');
   assert.ok(runRows.every(row => row.depth === 3), 'Run rows are indented one level further than their workflow.');
-  assert.deepEqual(runRows.slice(0, 3).map(row => [row.icon, row.tone]), [['pass', 'green'], ['error', 'red'], ['sync~spin', 'yellow']]);
+  assert.deepEqual(runRows.map(row => [row.icon, row.tone]), [['pass', 'green'], ['error', 'red'], ['sync~spin', 'yellow']]);
   const pad = value => String(value).padStart(2, '0');
   const expectedTime = value => {
     const date = new Date(value);
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
   };
   const expectedTimes = ['2026-01-01T00:00:07Z', '2026-01-01T00:00:06Z', '2026-01-01T00:00:04Z'].map(expectedTime);
-  assert.deepEqual(runRows.slice(0, 3).map(row => row.description), expectedTimes, 'Run rows display local YYYY-MM-DD HH:mm:ss timestamps.');
+  assert.deepEqual(runRows.map(row => row.description), expectedTimes, 'Run rows display local YYYY-MM-DD HH:mm:ss timestamps.');
   assert.ok(runRows.every(row => !/in_progress|success|push/.test(row.description)), 'Run rows omit status wording and trigger events.');
-  assert.equal(loaded.rows.find(row => row.kind === 'workflow' && row.label === 'Build').expanded, true);
-  assert.equal(loaded.rows.find(row => row.kind === 'workflow' && row.label === 'Tests').id, workflowRows[1].id);
+  assert.equal(buildLoaded.rows.find(row => row.kind === 'workflow' && row.label === 'Build').expanded, true);
+  assert.equal(buildLoaded.rows.find(row => row.kind === 'workflow' && row.label === 'Tests').id, workflowRows[1].id);
 
   state.sendPull({ type: 'toggleWorkflow', id: workflowRows[0].id });
   const buildCollapsed = await waitFor(() => {
     const current = latestPullState();
     const build = current?.rows.find(row => row.kind === 'workflow' && row.label === 'Build');
-    return build && build.expanded === false && current.rows.filter(row => row.kind === 'run').length === 2 ? current : undefined;
-  }, 'Collapsing an auto-expanded workflow did not hide its run rows.');
-  assert.deepEqual(buildCollapsed.rows.filter(row => row.kind === 'run').map(row => row.label), ['#4', '#2']);
+    return build && build.expanded === false && current.rows.filter(row => row.kind === 'run').length === 0 ? current : undefined;
+  }, 'Collapsing an expanded workflow did not hide its run rows.');
+  assert.deepEqual(buildCollapsed.rows.filter(row => row.kind === 'workflow').map(row => [row.label, row.expanded]), [['Build', false], ['Tests', false]]);
 
   state.sendPull({ type: 'toggleWorkflow', id: workflowRows[0].id });
   await waitFor(() => {
     const current = latestPullState();
-    return current?.rows.filter(row => row.kind === 'run').length === 5 ? current : undefined;
+    return current?.rows.filter(row => row.kind === 'run').length === 3 ? current : undefined;
   }, 'Reopening a workflow did not restore its cached run rows.');
+
+  state.sendPull({ type: 'toggleWorkflow', id: workflowRows[1].id });
+  const bothExpanded = await waitFor(() => {
+    const current = latestPullState();
+    return current?.rows.filter(row => row.kind === 'run').length === 5 ? current : undefined;
+  }, 'Expanding the second workflow did not show its runs.');
+  assert.deepEqual(bothExpanded.rows.filter(row => row.kind === 'run').map(row => row.label), ['#6', '#5', '#3', '#4', '#2'], 'Each workflow shows at most three newest runs.');
+  assert.ok(!bothExpanded.rows.some(row => row.kind === 'run' && row.label === '#1'), 'Runs older than the newest three stay hidden.');
 
   const prId = prRow.id;
   state.sendPull({ type: 'activatePull', id: prId });
@@ -1016,15 +1031,11 @@ test('should grow workflow rows by name, indent runs and toggle loaded PR rows t
   await mock.registered.get('superCat.showPullRequests')({ id: 'branch:topic', label: 'topic', context: 'catBranch', scopes: [{ root: repo, branch: 'topic' }] });
   const shownAgain = await waitFor(() => {
     const current = latestPullState();
-    return current?.rows.length === 2 && current.rows[0].kind === 'repo' && current.rows[0].expanded === true && current.rows[1].kind === 'pr' && current.rows[1].expanded === false ? current : undefined;
-  }, 'Reopening View PR did not return to the PR level.');
-  assert.ok(!shownAgain.rows.some(row => row.kind === 'workflow'), 'Reopening View PR hides cached workflows behind collapsed PR rows.');
-  state.sendPull({ type: 'activatePull', id: shownAgain.rows[1].id });
-  const cachedRuns = await waitFor(() => {
-    const current = latestPullState();
     return current?.rows.filter(row => row.kind === 'run').length === 5 ? current : undefined;
-  }, 'Clicking a cached PR row did not expand its remembered workflows to runs.');
-  assert.ok(cachedRuns.rows.filter(row => row.kind === 'workflow').every(row => row.expanded === true));
+  }, 'Reopening View PR dropped the accumulated PR view instead of keeping it.');
+  assert.ok(shownAgain.rows.some(row => row.kind === 'repo' && row.expanded === true));
+  assert.ok(shownAgain.rows.some(row => row.kind === 'pr' && row.expanded === true));
+  assert.ok(shownAgain.rows.filter(row => row.kind === 'workflow').every(row => row.expanded === true));
 
   assert.deepEqual(state.errors, []);
   assert.ok(requests.includes('/repos/company/demo/actions/workflows'));
@@ -1103,4 +1114,237 @@ test('should give conflict actions uniform sizing and use native danger theme co
   assert.equal(icon('superCat.git.revertFile'), '$(discard)');
   assert.equal(icon('superCat.expandCommit'), '$(expand-all)');
   assert.equal(icon('superCat.collapseCommit'), '$(collapse-all)');
+});
+
+test('should swap pull request menu entries on the default branch', () => {
+  const { buildBranchMenu } = require('../dist/features/branches/branchMenu');
+  const capabilities = {
+    isDefaultBranch: true, canShowPullRequests: false, canOpenRemoteWorkflow: true, canFetchAll: true,
+    canMerge: false, canAddBranchRepos: false, canDeleteRepositoryBranch: false, canDeleteBranchEverywhere: false
+  };
+  const branchItems = buildBranchMenu({ id: 'branch:main', label: 'main', context: 'catBranch:current' }, capabilities);
+  assert.deepEqual(branchItems.map(item => [item.id, item.label, item.enabled]), [
+    ['fetchAllFromRemote', 'Fetch All from Remote', true],
+    ['copyBranchName', 'Copy Branch Name', true],
+    ['addBranchRepos', 'Add to Repositories…', false],
+    ['deleteBranchEverywhere', 'Delete Branch Everywhere…', false]
+  ]);
+  const repoItems = buildBranchMenu({ id: 'branch:main:/repo', label: 'demo', context: 'catRepo:current', scopes: [{ root: '/repo', branch: 'main' }] }, capabilities);
+  assert.deepEqual(repoItems.map(item => [item.id, item.label, item.enabled]), [
+    ['viewRemoteWorkflow', 'View Remote Workflow', true],
+    ['git.deleteBranch', 'Delete Branch Here…', false]
+  ]);
+  const featureItems = buildBranchMenu({ id: 'branch:feature', label: 'feature', context: 'catBranch' }, { ...capabilities, isDefaultBranch: false, canShowPullRequests: true });
+  assert.equal(featureItems[0].id, 'showPullRequests');
+  assert.equal(featureItems[0].label, 'View Pull Requests');
+});
+
+test('should accumulate pull requests per repository, clear the view and sync closed PRs on title refresh', async t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'super-cat-pr-accumulate-')));
+  const repo = join(root, 'demo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }).trim();
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  writeFileSync(join(repo, 'a.txt'), 'base\n');
+  git('add', '.');
+  git('commit', '-m', 'base');
+  git('remote', 'add', 'origin', 'https://github.com/company/demo.git');
+  git('switch', '-c', 'topic');
+  writeFileSync(join(repo, 'a.txt'), 'topic\n');
+  git('commit', '-am', 'topic change');
+  git('switch', 'main');
+
+  const originalFetch = global.fetch;
+  const requests = [];
+  let mainPullOpen = true;
+  const pull = (number, title, head) => ({
+    number, title, state: 'open', draft: false, merged_at: null,
+    head: { ref: head, sha: 'a'.repeat(40), repo: { full_name: 'company/demo' } },
+    base: { ref: 'main' }, html_url: `https://github.com/company/demo/pull/${number}`
+  });
+  global.fetch = async url => {
+    const target = new URL(String(url));
+    requests.push({ path: target.pathname, head: target.searchParams.get('head') });
+    if (target.pathname === '/repos/company/demo') { return Response.json({ full_name: 'company/demo' }); }
+    if (target.pathname === '/repos/company/demo/pulls') {
+      const head = target.searchParams.get('head');
+      if (head === 'company:topic') { return Response.json([pull(12, 'Topic work', 'topic')]); }
+      if (head === 'company:main') { return Response.json(mainPullOpen ? [pull(13, 'Main work', 'main')] : []); }
+      return Response.json([]);
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const harness = makeHarness(root);
+  const { state, mock, waitFor, openBranches, latestBranchState, openPulls, latestPullState } = harness;
+  state.githubSession = { accessToken: 'fixture-token', id: 'fixture', account: { label: 'Fixture' }, scopes: ['repo'] };
+  t.after(async () => { global.fetch = originalFetch; await harness.cleanup(); });
+  await harness.activate();
+  for (const id of ['superCat.clearPullRequests', 'superCat.viewRemoteWorkflow', 'superCat.fetchAllFromRemote']) {
+    assert.ok(mock.registered.has(id), `Missing command ${id}`);
+  }
+  assert.equal(mock.registered.has('superCat.conflictCompareFile'), false, 'Conflict comparisons render inside the conflict page instead of opening a separate native diff tab.');
+  openBranches();
+  openPulls();
+  await waitFor(() => latestBranchState()?.branches.some(branch => branch.name === 'topic'), 'Local branch state missing.');
+
+  await mock.registered.get('superCat.showPullRequests')({ id: 'branch:topic', label: 'topic', context: 'catBranch', scopes: [{ root: repo, branch: 'topic' }] });
+  await waitFor(() => latestPullState()?.rows.length === 2, 'Topic pull request was not shown.');
+  await mock.registered.get('superCat.showPullRequests')({ id: 'branch:main', label: 'main', context: 'catBranch', scopes: [{ root: repo, branch: 'main' }] });
+  const shown = await waitFor(() => {
+    const current = latestPullState();
+    const pulls = current?.rows.filter(row => row.kind === 'pr') ?? [];
+    return pulls.length === 2 ? current : undefined;
+  }, 'Viewing another branch replaced the PR view instead of adding to it.');
+  assert.deepEqual(shown.rows.map(row => row.kind), ['repo', 'pr', 'pr'], 'PRs from different branches of one repository share a single repository group.');
+  assert.deepEqual(shown.rows.filter(row => row.kind === 'pr').map(row => row.label), ['#13 Main work', '#12 Topic work']);
+  assert.equal(shown.rows.filter(row => row.kind === 'repo').length, 1);
+  assert.equal(state.pullView.title, 'Pull Requests');
+  const prForMenu = shown.rows.find(row => row.kind === 'pr' && row.label === '#12 Topic work');
+  state.sendPull({ type: 'menuAction', command: 'openLink', id: prForMenu.id });
+  await waitFor(() => (state.openedUrls ?? []).some(url => url.endsWith('github.com/company/demo/pull/12')),
+    'The PR context menu action did not open the pull request web page.');
+  state.sendPull({ type: 'menuAction', command: 'deleteEverything', id: prForMenu.id });
+  assert.equal((state.openedUrls ?? []).length, 1, 'Unknown menu actions must be ignored.');
+
+  mainPullOpen = false;
+  await mock.registered.get('superCat.refreshPullRequests')();
+  const refreshed = await waitFor(() => {
+    const current = latestPullState();
+    const pulls = current?.rows.filter(row => row.kind === 'pr') ?? [];
+    return pulls.length === 1 ? current : undefined;
+  }, 'Refreshing the PR view did not remove the closed pull request.');
+  assert.deepEqual(refreshed.rows.filter(row => row.kind === 'pr').map(row => row.label), ['#12 Topic work']);
+  const refreshRequests = requests.filter(entry => entry.path === '/repos/company/demo/pulls' && entry.head === 'company:main');
+  assert.equal(refreshRequests.length, 2, 'Title refresh re-queries the PR status for every accumulated branch.');
+
+  await mock.registered.get('superCat.clearPullRequests')();
+  await waitFor(() => {
+    const current = latestPullState();
+    return current && current.rows.length === 0 && current.message === 'Choose View Pull Requests on a repository or a branch.' ? current : undefined;
+  }, 'Clear did not empty the PR view.');
+  assert.equal(mock.contexts.get('superCat.hasPullRequests'), false);
+  assert.equal(state.pullView.title, 'Pull Requests');
+  assert.deepEqual(state.errors, []);
+});
+
+test('should concurrently fast-forward the default branch from remote for every repository that has one', async t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'super-cat-fetch-all-')));
+  const remoteBase = realpathSync.native(mkdtempSync(join(tmpdir(), 'super-cat-fetch-remote-')));
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }).trim();
+  const configure = cwd => {
+    git(cwd, 'config', 'user.name', 'Fixture');
+    git(cwd, 'config', 'user.email', 'fixture@example.invalid');
+    git(cwd, 'config', 'commit.gpgsign', 'false');
+  };
+  const remote = join(remoteBase, 'origin.git');
+  mkdirSync(remote);
+  git(remote, 'init', '--bare', '-b', 'main');
+  const seed = join(remoteBase, 'seed');
+  git(remoteBase, 'clone', remote, seed);
+  configure(seed);
+  writeFileSync(join(seed, 'a.txt'), 'base\n');
+  git(seed, 'add', '.');
+  git(seed, 'commit', '-m', 'base');
+  git(seed, 'push', 'origin', 'main');
+  const repos = ['alpha', 'beta', 'gamma'].map(name => join(root, name));
+  for (const repo of repos) {
+    git(root, 'clone', remote, repo);
+    configure(repo);
+    git(repo, 'switch', '-c', 'topic');
+  }
+  git(repos[2], 'branch', '--unset-upstream', 'main');
+  // 离线镜像远程只会在旧的 fetch --all 实现中拖垮整个仓库的抓取；新实现应当完全忽略它。
+  git(repos[0], 'remote', 'add', 'mirror', join(root, 'missing-mirror.git'));
+  writeFileSync(join(seed, 'a.txt'), 'remote advance\n');
+  git(seed, 'commit', '-am', 'remote advance');
+  git(seed, 'push', 'origin', 'main');
+  const remoteHead = git(seed, 'rev-parse', 'HEAD');
+  const mainBefore = repos.map(repo => git(repo, 'rev-parse', 'main'));
+
+  const harness = makeHarness(root);
+  const { state, mock, waitFor, openBranches, latestBranchState } = harness;
+  t.after(async () => {
+    await harness.cleanup();
+    await rm(remoteBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => undefined);
+  });
+  await harness.activate();
+  openBranches();
+  const mainBranch = await waitFor(() => latestBranchState()?.branches.find(branch => branch.name === 'main' && branch.repos.length === 3),
+    'Default branch group was not published for all repositories.');
+  const scopes = mainBranch.repos.map(repo => ({ root: repo.root, branch: 'main' }));
+  await mock.registered.get('superCat.fetchAllFromRemote')({ scopes });
+
+  await waitFor(() => git(repos[0], 'rev-parse', 'main') === remoteHead && git(repos[1], 'rev-parse', 'main') === remoteHead,
+    'Repositories with an upstream default branch were not fast-forwarded to the remote commit.');
+  assert.equal(git(repos[2], 'rev-parse', 'main'), mainBefore[2], 'A repository without an upstream stays untouched.');
+  for (const repo of repos) {
+    assert.equal(git(repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'topic', 'Fetching the default branch must not switch the checked-out branch.');
+  }
+  await waitFor(() => state.errors.some(error => error.includes('gamma') && error.includes('no upstream branch')),
+    'The missing upstream error was not reported for the affected repository.');
+  assert.deepEqual(state.errors.filter(error => !error.includes('gamma')), [], 'Other repositories must not report errors.');
+  const markedMain = await waitFor(() => {
+    const branch = latestBranchState()?.branches.find(item => item.name === 'main');
+    return branch?.repos.filter(repo => repo.outcome === 'success').length === 2 &&
+      branch.repos.filter(repo => repo.outcome === 'failure').length === 1 ? branch : undefined;
+  }, 'Repositories did not report the transient success and failure markers.');
+  assert.equal(markedMain.repos.find(repo => repo.name === 'alpha').outcome, 'success');
+  assert.equal(markedMain.repos.find(repo => repo.name === 'beta').outcome, 'success');
+  assert.equal(markedMain.repos.find(repo => repo.name === 'gamma').outcome, 'failure', 'The repository without an upstream shows the failure marker.');
+  const topicRows = latestBranchState()?.branches.find(item => item.name === 'topic')?.repos ?? [];
+  assert.equal(topicRows.length, 3);
+  assert.ok(topicRows.every(repo => !repo.outcome), 'Other branches of the same repositories must not inherit the default branch result markers.');
+  await waitFor(() => {
+    const branch = latestBranchState()?.branches.find(item => item.name === 'main');
+    return branch && branch.repos.every(repo => !repo.outcome) ? branch : undefined;
+  }, 'The success and failure markers did not clear themselves shortly after the operation.', 5000);
+});
+
+test('should mark the target branch row when a real Git write command fails and clear the marker after the flash', async t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'super-cat-failure-marker-')));
+  const repo = join(root, 'repo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }).trim();
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  writeFileSync(join(repo, 'a.txt'), 'main\n');
+  git('add', '.');
+  git('commit', '-m', 'base');
+  git('switch', '-c', 'feature');
+  writeFileSync(join(repo, 'a.txt'), 'feature\n');
+  git('commit', '-am', 'feature');
+  git('switch', 'main');
+  writeFileSync(join(repo, 'a.txt'), 'local change\n');
+
+  const harness = makeHarness(root);
+  const { state, mock, waitFor, openBranches, latestBranchState } = harness;
+  t.after(() => harness.cleanup());
+  await harness.activate();
+  openBranches();
+  const featureBranch = await waitFor(() => {
+    const branch = latestBranchState()?.branches.find(item => item.name === 'feature');
+    return branch?.repos.length ? branch : undefined;
+  }, 'Feature branch row did not load.');
+  const errorsBefore = state.errors.length;
+  await mock.registered.get('superCat.git.checkout')({ id: featureBranch.repos[0].id, scopes: [{ root: repo, branch: 'feature' }] });
+  await waitFor(() => state.errors.length > errorsBefore, 'The failed Git command was not reported.');
+
+  const marked = await waitFor(() => {
+    const branch = latestBranchState()?.branches.find(item => item.name === 'feature');
+    return branch?.repos[0]?.outcome === 'failure' ? branch : undefined;
+  }, 'The failed Git command did not mark the target branch row.');
+  assert.equal(marked.repos[0].id, featureBranch.repos[0].id);
+  const mainBranch = latestBranchState()?.branches.find(item => item.name === 'main');
+  assert.ok(mainBranch?.repos.every(item => item.outcome !== 'failure'), 'Other branches must not inherit the failure marker.');
+  assert.equal(git('rev-parse', '--abbrev-ref', 'HEAD'), 'main', 'A failed checkout must leave the current branch untouched.');
+  await waitFor(() => {
+    const branch = latestBranchState()?.branches.find(item => item.name === 'feature');
+    return branch && !branch.repos[0]?.outcome ? branch : undefined;
+  }, 'The failure marker did not clear itself after the flash.', 5000);
 });

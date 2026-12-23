@@ -82,6 +82,11 @@ export class Tree implements vscode.Disposable, TreeController {
     }
   }
 
+  // 释放由启动或整体折叠设置的强制状态，保留节点已有的展开记忆。
+  releaseForcedExpansion() {
+    this.forced = undefined;
+  }
+
   setExpanded(node: Node, expanded: boolean) {
     this.setExpandedId(node.id, expanded);
   }

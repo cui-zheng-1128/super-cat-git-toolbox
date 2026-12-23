@@ -70,7 +70,7 @@ test('should preserve a detected conflict outcome when the post-write refresh fa
     track: run => run(new AbortController().signal)
   });
 
-  const outcome = await runner.runConflictAware(repo, ['merge', '--no-edit', 'topic'], { env: { GIT_EDITOR: 'true' } });
+  const outcome = await runner.runConflictAware(repo, ['merge', '--no-edit', 'topic'], { env: { GIT_EDITOR: 'true' } }, 'main');
   assert.equal(outcome, 'conflict');
   assert.ok(lines.some(line => line.includes('[WARN ') && line.includes('refresh exploded')));
   await runner.refreshSafely(repo);

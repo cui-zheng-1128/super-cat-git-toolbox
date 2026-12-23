@@ -18,7 +18,8 @@
     busyRepo: undefined,
     refreshingRepos: true,
     repoError: undefined,
-    banner: undefined
+    banner: undefined,
+    diffLayout: 'sideBySide'
   };
 
   function kindLabel(kind) {
@@ -273,6 +274,209 @@
     return (hunk.displayIndex !== undefined ? hunk.displayIndex : hunk.index) + 1;
   }
 
+  function splitDiffLines(text) {
+    if (typeof text !== 'string' || !text) { return []; }
+    const lines = text.split(/\r\n|\n|\r/);
+    if (lines.length > 1 && lines[lines.length - 1] === '') { lines.pop(); }
+    return lines;
+  }
+
+  function buildLcsTable(left, right) {
+    const table = Array.from({ length: left.length + 1 }, () => new Uint32Array(right.length + 1));
+    for (let i = left.length - 1; i >= 0; i--) {
+      for (let j = right.length - 1; j >= 0; j--) {
+        table[i][j] = left[i] === right[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
+      }
+    }
+    return table;
+  }
+
+  function tokenDiff(leftText, rightText) {
+    const leftTokens = leftText.match(/[A-Za-z0-9_]+|\s+|[^A-Za-z0-9_\s]+/g) || [];
+    const rightTokens = rightText.match(/[A-Za-z0-9_]+|\s+|[^A-Za-z0-9_\s]+/g) || [];
+    if (leftTokens.length * rightTokens.length > 40000) {
+      return { leftHtml: esc(leftText), rightHtml: esc(rightText) };
+    }
+    const dp = buildLcsTable(leftTokens, rightTokens);
+    const leftParts = [];
+    const rightParts = [];
+    const push = (parts, text, changed) => {
+      const last = parts[parts.length - 1];
+      if (last && last.changed === changed) { last.text += text; } else { parts.push({ text, changed }); }
+    };
+    let i = 0;
+    let j = 0;
+    while (i < leftTokens.length && j < rightTokens.length) {
+      if (leftTokens[i] === rightTokens[j]) {
+        push(leftParts, leftTokens[i], false);
+        push(rightParts, rightTokens[j], false);
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        push(leftParts, leftTokens[i], true);
+        i++;
+      } else {
+        push(rightParts, rightTokens[j], true);
+        j++;
+      }
+    }
+    while (i < leftTokens.length) { push(leftParts, leftTokens[i++], true); }
+    while (j < rightTokens.length) { push(rightParts, rightTokens[j++], true); }
+    const render = (parts, className) => parts.map(part => part.changed
+      ? `<span class="${className}">${esc(part.text)}</span>`
+      : esc(part.text)).join('');
+    return { leftHtml: render(leftParts, 'diff-word-removed'), rightHtml: render(rightParts, 'diff-word-added') };
+  }
+
+  function createDiffRow(left, right) {
+    const kind = left && right ? (left.text === right.text ? 'equal' : 'change') : left ? 'delete' : 'insert';
+    return { kind, left, right, ...(kind === 'change' ? { wordDiff: tokenDiff(left.text, right.text) } : {}) };
+  }
+
+  function computeDiffRows(currentText, incomingText) {
+    const oldLines = splitDiffLines(currentText);
+    const newLines = splitDiffLines(incomingText);
+    const n = oldLines.length;
+    const m = newLines.length;
+    if (n * m > 250000) {
+      const rows = [];
+      const count = Math.max(n, m);
+      for (let k = 0; k < count; k++) {
+        const left = k < n ? { line: k + 1, text: oldLines[k] } : null;
+        const right = k < m ? { line: k + 1, text: newLines[k] } : null;
+        rows.push(createDiffRow(left, right));
+      }
+      return rows;
+    }
+    const dp = buildLcsTable(oldLines, newLines);
+    const operations = [];
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (oldLines[i] === newLines[j]) {
+        operations.push({ kind: 'equal', left: { line: i + 1, text: oldLines[i] }, right: { line: j + 1, text: newLines[j] } });
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        operations.push({ kind: 'delete', left: { line: i + 1, text: oldLines[i] } });
+        i++;
+      } else {
+        operations.push({ kind: 'insert', right: { line: j + 1, text: newLines[j] } });
+        j++;
+      }
+    }
+    while (i < n) { operations.push({ kind: 'delete', left: { line: i + 1, text: oldLines[i++] } }); }
+    while (j < m) { operations.push({ kind: 'insert', right: { line: j + 1, text: newLines[j++] } }); }
+
+    const rows = [];
+    let removed = [];
+    let added = [];
+    const flush = () => {
+      const count = Math.max(removed.length, added.length);
+      for (let k = 0; k < count; k++) {
+        rows.push(createDiffRow(removed[k] ?? null, added[k] ?? null));
+      }
+      removed = [];
+      added = [];
+    };
+    for (const operation of operations) {
+      if (operation.kind === 'equal') {
+        flush();
+        rows.push({ kind: 'equal', left: operation.left, right: operation.right });
+      } else if (operation.kind === 'delete') {
+        removed.push(operation.left);
+      } else {
+        added.push(operation.right);
+      }
+    }
+    flush();
+    return rows;
+  }
+
+  function renderDiffSelect() {
+    return `<select class="compare-layout" data-role="compare-layout" aria-label="Comparison layout">
+      <option value="sideBySide"${state.diffLayout === 'sideBySide' ? ' selected' : ''}>Side by side</option>
+      <option value="inline"${state.diffLayout === 'inline' ? ' selected' : ''}>Inline</option>
+    </select>`;
+  }
+
+  function renderSideDiffLine(line, content, className, sign) {
+    return `<div class="diff-line ${className}"><span class="diff-ln">${line ? line.line : ''}</span><span class="diff-sign">${sign}</span><span class="diff-code">${content}</span></div>`;
+  }
+
+  function renderInlineDiffLine(oldLine, newLine, content, className, sign) {
+    return `<div class="diff-line ${className}"><span class="diff-ln">${oldLine ? oldLine.line : ''}</span><span class="diff-ln">${newLine ? newLine.line : ''}</span><span class="diff-sign">${sign}</span><span class="diff-code">${content}</span></div>`;
+  }
+
+  function diffLabels(hunk) {
+    return {
+      current: hunk.currentLabel ? `Current · ${hunk.currentLabel}` : 'Current',
+      incoming: hunk.incomingLabel ? `Incoming · ${hunk.incomingLabel}` : 'Incoming'
+    };
+  }
+
+  function diffLineContent(row, side) {
+    if (row.kind === 'change') { return side === 'left' ? row.wordDiff.leftHtml : row.wordDiff.rightHtml; }
+    return esc(row[side].text);
+  }
+
+  function renderSideBySideDiff(rows, hunk) {
+    const labels = diffLabels(hunk);
+    const left = rows.map(row => {
+      if (!row.left) { return renderSideDiffLine(null, '', 'diff-filler', ''); }
+      if (row.kind === 'equal') { return renderSideDiffLine(row.left, esc(row.left.text), 'diff-equal', ''); }
+      return renderSideDiffLine(row.left, diffLineContent(row, 'left'), 'diff-removed', '-');
+    }).join('');
+    const right = rows.map(row => {
+      if (!row.right) { return renderSideDiffLine(null, '', 'diff-filler', ''); }
+      if (row.kind === 'equal') { return renderSideDiffLine(row.right, esc(row.right.text), 'diff-equal', ''); }
+      return renderSideDiffLine(row.right, diffLineContent(row, 'right'), 'diff-added', '+');
+    }).join('');
+    return `<div class="diff-columns">
+      <div class="diff-pane diff-pane-current">
+        <div class="diff-pane-header diff-label-current">${esc(labels.current)}</div>
+        <div class="diff-lines">${left}</div>
+      </div>
+      <div class="diff-pane diff-pane-incoming">
+        <div class="diff-pane-header diff-label-incoming">${esc(labels.incoming)}</div>
+        <div class="diff-lines">${right}</div>
+      </div>
+    </div>`;
+  }
+
+  function renderInlineDiff(rows, hunk) {
+    const labels = diffLabels(hunk);
+    const lines = rows.map(row => {
+      if (row.kind === 'equal') {
+        return renderInlineDiffLine(row.left, row.right, esc(row.left.text), 'diff-equal', '');
+      }
+      const parts = [];
+      if (row.left) { parts.push(renderInlineDiffLine(row.left, null, diffLineContent(row, 'left'), 'diff-removed', '-')); }
+      if (row.right) { parts.push(renderInlineDiffLine(null, row.right, diffLineContent(row, 'right'), 'diff-added', '+')); }
+      return parts.join('');
+    }).join('');
+    return `<div class="diff-pane-header diff-inline-legend">
+      <span class="diff-label-current"><span class="diff-swatch diff-swatch-removed"></span>${esc(labels.current)}</span>
+      <span class="diff-label-incoming"><span class="diff-swatch diff-swatch-added"></span>${esc(labels.incoming)}</span>
+    </div>
+    <div class="diff-lines">${lines}</div>`;
+  }
+
+  function renderConflictDiff(hunk) {
+    const rows = computeDiffRows(hunk.current, hunk.incoming);
+    const inline = state.diffLayout === 'inline';
+    const body = rows.length
+      ? (inline ? renderInlineDiff(rows, hunk) : renderSideBySideDiff(rows, hunk))
+      : '<div class="diff-empty">No lines on either side.</div>';
+    return `<div class="conflict-diff ${inline ? 'diff-inline' : 'diff-side-by-side'}" data-layout="${inline ? 'inline' : 'sideBySide'}">
+      <div class="conflict-diff-header">
+        <span class="conflict-diff-title">Conflict diff</span>
+        ${renderDiffSelect()}
+      </div>
+      ${body}
+    </div>`;
+  }
+
   function renderManualHunk(file, hunk, busy) {
     const disabled = busy ? 'disabled' : '';
     return `<article class="hunk resolved manual-resolved" data-path="${esc(file.path)}" data-manual-index="${hunk.index}">
@@ -298,25 +502,13 @@
       </article>`;
     }
     const editing = state.editing === key;
-    const currentLabel = hunk.currentLabel ? `<span class="side-label">${esc(hunk.currentLabel)}</span>` : '';
-    const incomingLabel = hunk.incomingLabel ? `<span class="side-label">${esc(hunk.incomingLabel)}</span>` : '';
-    const currentText = hunk.current ? esc(hunk.current) : '<span class="empty-side">(empty)</span>';
-    const incomingText = hunk.incoming ? esc(hunk.incoming) : '<span class="empty-side">(empty)</span>';
     let html = `<article class="hunk" data-path="${esc(file.path)}" data-hunk-index="${hunk.index}">
       <header class="hunk-header">
         <span>Conflict ${conflictNumber(hunk)}</span>
+        <span class="hunk-lines">Lines ${hunk.startLine}–${hunk.endLine}</span>
         <span class="hunk-state">Pending</span>
       </header>
-      <div class="hunk-sides">
-        <section class="side side-current">
-          <div class="side-title">Current ${currentLabel}</div>
-          <pre class="side-content">${currentText}</pre>
-        </section>
-        <section class="side side-incoming">
-          <div class="side-title">Incoming ${incomingLabel}</div>
-          <pre class="side-content">${incomingText}</pre>
-        </section>
-      </div>
+      ${renderConflictDiff(hunk)}
       <div class="hunk-actions">
         <button type="button" class="choice-button current" aria-pressed="false" data-action="choose-hunk" data-choice="current" data-path="${esc(file.path)}" data-hunk-index="${hunk.index}" data-revision="${esc(file.revision)}" ${disabled}>Keep current</button>
         <button type="button" class="choice-button incoming" aria-pressed="false" data-action="choose-hunk" data-choice="incoming" data-path="${esc(file.path)}" data-hunk-index="${hunk.index}" data-revision="${esc(file.revision)}" ${disabled}>Keep incoming</button>
@@ -712,6 +904,16 @@ ${esc(draft)}</textarea>
     if (!event.target.classList.contains('manual-input')) { return; }
     const target = hunkControl(event.target);
     if (target) { state.drafts[target.key] = event.target.value; }
+  });
+
+  root.addEventListener('change', event => {
+    const target = event.target;
+    if (!target || typeof target.closest !== 'function') { return; }
+    const select = target.closest('select.compare-layout');
+    if (!select || (select.value !== 'inline' && select.value !== 'sideBySide')) { return; }
+    if (state.diffLayout === select.value) { return; }
+    state.diffLayout = select.value;
+    renderDetail();
   });
 
   onHostMessage(message => {

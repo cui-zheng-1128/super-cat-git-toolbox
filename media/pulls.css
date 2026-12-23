@@ -22,6 +22,26 @@
   color: var(--vscode-icon-foreground, #8c8c8c);
 }
 
+.pr-row.tone-green .pr-icon {
+  color: var(--timeline-green);
+}
+
+.pr-row.tone-muted .pr-icon {
+  color: var(--vscode-disabledForeground, #8c8c8c);
+}
+
+.pr-row.tone-yellow .pr-icon {
+  color: var(--timeline-yellow);
+}
+
+.pr-row.tone-purple .pr-icon {
+  color: var(--timeline-purple);
+}
+
+.pr-row.tone-red .pr-icon {
+  color: var(--timeline-red);
+}
+
 .run-row.tone-green .run-icon {
   color: var(--timeline-green);
 }
@@ -56,6 +76,19 @@
 
 .notice-icon {
   color: var(--vscode-icon-foreground, #8c8c8c);
+}
+
+.row-refreshing {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+
+.row-refreshing .spinner {
+  margin-right: 0;
 }
 
 .spinner {

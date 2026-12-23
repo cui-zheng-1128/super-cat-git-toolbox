@@ -7,6 +7,7 @@ export type WriteRunnerPorts = {
   logger: Logger;
   refresh(root?: string): Promise<void>;
   track<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T | undefined>;
+  notifySuccess?: (root: string, branch?: string) => void;
 };
 
 export type NativeWriteOutcome = 'done' | 'conflict' | 'stopped' | 'unavailable';
@@ -31,9 +32,16 @@ export class GitWriteRunner {
     catch (error) { this.ports.logger.warn('git-write', '命令后刷新视图失败，保留原始错误', { cwd, error: describe(error) }); }
   }
 
-  private async trackedWrite<T>(cwd: string, label: string, fields: Record<string, unknown> | undefined,
-    run: (span: LogSpan) => Promise<T>, shouldRefresh: () => boolean,
-    preserveResultOnRefreshFailure?: (value: T) => boolean): Promise<T> {
+  private async trackedWrite<T>(options: {
+    cwd: string;
+    label: string;
+    fields?: Record<string, unknown>;
+    shouldRefresh: () => boolean;
+    preserveResultOnRefreshFailure?: (value: T) => boolean;
+    isSuccess?: (value: T) => boolean;
+    branch?: string;
+  }, run: (span: LogSpan) => Promise<T>): Promise<T> {
+    const { cwd, label, fields, shouldRefresh, preserveResultOnRefreshFailure, isSuccess, branch } = options;
     const span = this.ports.logger.begin('git-write', label, fields);
     let result: T;
     try {
@@ -53,6 +61,7 @@ export class GitWriteRunner {
         }
       }
     }
+    if (isSuccess?.(result)) { this.ports.notifySuccess?.(cwd, branch); }
     return result;
   }
 
@@ -81,10 +90,15 @@ export class GitWriteRunner {
     });
   }
 
-  async execute(cwd: string, args: string[], refresh = true): Promise<void> {
-    await this.trackedWrite(cwd, `执行 git ${args[0] ?? ''}`, { command: `git ${args.join(' ')}`, cwd }, async span => {
+  // 返回 true 表示 Git 命令已完成，false 表示用户停止或任务被取消；silent 用于组合命令中的中间步骤。
+  async execute(cwd: string, args: string[], refresh = true, options: RunGitOptions & { silent?: boolean; branch?: string } = {}): Promise<boolean> {
+    const { silent, branch, ...runOptions } = options;
+    return await this.trackedWrite({
+      cwd, label: `执行 git ${args[0] ?? ''}`, fields: { command: `git ${args.join(' ')}`, cwd },
+      shouldRefresh: () => refresh, isSuccess: completed => completed && !silent, branch
+    }, async span => {
       try {
-        const output = await this.ports.track(signal => runGit(cwd, args, signal));
+        const output = await this.ports.track(signal => runGit(cwd, args, signal, runOptions));
         if (output === undefined) {
           span.info('Git 命令已停止');
         } else {
@@ -92,51 +106,60 @@ export class GitWriteRunner {
           if (text) { span.output(text); }
         }
         span.end({ stopped: output === undefined });
+        return output !== undefined;
       } catch (error) {
         if (error instanceof GitCommandError && error.output.trimEnd()) { span.output(error.output.trimEnd()); }
         throw error;
       }
-    }, () => refresh);
+    });
   }
 
   // 内置 Git 扩展管理该仓库时，将常用写操作交给它执行；返回 false 时回退到 runGit。
-  async executeNative(label: string, cwd: string, refresh: boolean, operation: (native: NativeGit) => Promise<boolean>): Promise<boolean> {
+  async executeNative(label: string, cwd: string, refresh: boolean, operation: (native: NativeGit) => Promise<boolean>, notify = true, branch?: string): Promise<boolean> {
     const native = await getNativeGit(this.ports.logger);
     if (!native) { return false; }
     let handled = true;
-    return await this.trackedWrite(cwd, `内置 Git 扩展执行 ${label}`, { cwd }, async span => {
+    const outcome = await this.trackedWrite<'done' | 'fallback' | 'stopped'>({
+      cwd, label: `内置 Git 扩展执行 ${label}`, fields: { cwd },
+      shouldRefresh: () => refresh && handled, isSuccess: value => value === 'done' && notify, branch
+    }, async span => {
       try {
         const result = await this.trackNativeWrite(native, operation);
         if (result === undefined) {
           span.info('Git 命令已停止');
           span.end({ stopped: true });
-          return true;
+          return 'stopped';
         }
         if (!result) {
           handled = false;
           span.debug('内置 Git 扩展未管理该仓库，回退 git 子进程');
           span.end({ fallback: true });
-          return false;
+          return 'fallback';
         }
         span.end({ native: true });
-        return true;
+        return 'done';
       } catch (error) {
         if (isAbortError(error)) {
           span.info('Git 命令已停止');
           span.end({ stopped: true });
-          return true;
+          return 'stopped';
         }
         throw error;
       }
-    }, () => refresh && handled);
+    });
+    return outcome !== 'fallback';
   }
 
   // 使用内置 Git 扩展执行可能因冲突停止的操作后，仍会检查真实的仓库状态。
-  async runNativeConflictAware(cwd: string, label: string, operation: (native: NativeGit) => Promise<boolean>): Promise<NativeWriteOutcome> {
+  async runNativeConflictAware(cwd: string, label: string, operation: (native: NativeGit) => Promise<boolean>, branch?: string): Promise<NativeWriteOutcome> {
     const native = await getNativeGit(this.ports.logger);
     if (!native) { return 'unavailable'; }
     let handled = true;
-    return await this.trackedWrite(cwd, `内置 Git 扩展执行 ${label}`, { cwd }, async span => {
+    return await this.trackedWrite({
+      cwd, label: `内置 Git 扩展执行 ${label}`, fields: { cwd },
+      shouldRefresh: () => handled, preserveResultOnRefreshFailure: outcome => outcome === 'conflict',
+      isSuccess: outcome => outcome === 'done', branch
+    }, async span => {
       try {
         const result = await this.trackNativeWrite(native, operation);
         if (result === undefined) {
@@ -160,12 +183,16 @@ export class GitWriteRunner {
         if (await this.reportConflictStop(cwd, span, true)) { return 'conflict'; }
         throw error;
       }
-    }, () => handled, outcome => outcome === 'conflict');
+    });
   }
 
   // 执行可能因冲突停下的写操作。Git 非零退出后先检查真实仓库状态，再决定是进入冲突处理页还是按普通错误抛出。
-  async runConflictAware(cwd: string, args: string[], options: RunGitOptions = {}): Promise<WriteOutcome> {
-    return await this.trackedWrite(cwd, `执行 git ${args[0] ?? ''}`, { command: `git ${args.join(' ')}`, cwd }, async span => {
+  async runConflictAware(cwd: string, args: string[], options: RunGitOptions = {}, branch?: string): Promise<WriteOutcome> {
+    return await this.trackedWrite({
+      cwd, label: `执行 git ${args[0] ?? ''}`, fields: { command: `git ${args.join(' ')}`, cwd },
+      shouldRefresh: () => true, preserveResultOnRefreshFailure: outcome => outcome === 'conflict',
+      isSuccess: outcome => outcome === 'done', branch
+    }, async span => {
       try {
         const output = await this.ports.track(signal => runGit(cwd, args, signal, options));
         if (output === undefined) {
@@ -182,6 +209,6 @@ export class GitWriteRunner {
         if (error instanceof GitCommandError && await this.reportConflictStop(cwd, span, false)) { return 'conflict'; }
         throw error;
       }
-    }, () => true, outcome => outcome === 'conflict');
+    });
   }
 }

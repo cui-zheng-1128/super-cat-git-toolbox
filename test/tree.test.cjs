@@ -129,3 +129,21 @@ test('should track folder expansion and prune stale ids when roots are replaced'
   assert.equal(tree.isExpandedId(commit.id), false, 'Returning ids start from the default state after pruning.');
   tree.dispose();
 });
+
+test('should release a forced collapse so newly seeded groups open while remembered expansion stays', () => {
+  const { module } = loadTree();
+  const tree = new module.Tree();
+  tree.collapseAll();
+  const pull = { id: 'pr:1', label: '#1' };
+  const repo = { id: 'pulls:repo', label: 'repo', children: [pull] };
+  tree.seedDefaultExpansion([repo.id], true);
+  tree.setRoots([repo]);
+  assert.equal(tree.isExpandedId(repo.id), false, 'A forced collapse ignores seeding until it is released.');
+  tree.releaseForcedExpansion();
+  tree.seedDefaultExpansion([repo.id], true);
+  assert.equal(tree.isExpandedId(repo.id), true);
+  tree.setExpandedMany([pull], true);
+  tree.releaseForcedExpansion();
+  assert.equal(tree.isExpandedId(pull.id), true, 'Releasing the forced state must keep existing expansion memory.');
+  tree.dispose();
+});

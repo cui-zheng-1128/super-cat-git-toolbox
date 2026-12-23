@@ -22,7 +22,9 @@
     openFile: codicon('go-to-file'),
     revert: codicon('discard'),
     file: codicon('file'),
-    info: codicon('info')
+    info: codicon('info'),
+    check: codicon('check'),
+    close: codicon('close')
   };
   let state = {
     defaultBranch: 'main',
@@ -79,9 +81,17 @@
     } else if (repo.canCheckout) {
       actions += iconButton('repoAction', 'git checkout', ICONS.checkout, 'data-command="git.checkout"');
     }
+    let repoIcon;
+    if (repo.outcome === 'success') {
+      repoIcon = `<span class="repo-icon repo-success" title="Git operation succeeded" aria-label="Git operation succeeded">${ICONS.check}</span>`;
+    } else if (repo.outcome === 'failure') {
+      repoIcon = `<span class="repo-icon repo-failure" title="Git operation failed" aria-label="Git operation failed">${ICONS.close}</span>`;
+    } else {
+      repoIcon = `<span class="repo-icon">${renderIconDescriptor(repo.folderIcon, repo.expanded ? (ICONS.folderOpened || ICONS.repo) : ICONS.repo)}</span>`;
+    }
     let html = `<div class="repo-block">
       <div class="row repo-row${repo.current ? ' current' : ''}${selected}" data-node-id="${esc(repo.id)}" data-kind="repo" tabindex="0" title="${esc(repo.root)}">
-        <span class="repo-icon">${renderIconDescriptor(repo.folderIcon, repo.expanded ? (ICONS.folderOpened || ICONS.repo) : ICONS.repo)}</span>
+        ${repoIcon}
         <span class="label">${esc(repo.name)}</span>
         ${repo.description ? `<span class="description">${esc(repo.description)}</span>` : ''}
         <span class="repo-actions">${actions}</span>

@@ -47,6 +47,8 @@
     return error ? `<div class="error-box repo-error">${esc(error)}</div>` : '';
   }
 
+  const MIN_CONTEXT_MENU_WIDTH = 240;
+
   function createContextMenu() {
     let active;
     const offsetX = 8;
@@ -85,13 +87,12 @@
           menu.appendChild(separator);
         }
       }
-      const availableRight = window.innerWidth - (x + offsetX) - 4;
-      const widthLimit = Math.max(120, Math.min(340, availableRight));
-      menu.style.minWidth = `${Math.min(210, widthLimit)}px`;
-      menu.style.maxWidth = `${widthLimit}px`;
       document.body.appendChild(menu);
+      // 宽度只由最长选项决定，测量后锁定为固定像素值，不随面板剩余空间收缩。
       const rect = menu.getBoundingClientRect();
-      const left = Math.max(4, Math.min(x + offsetX, window.innerWidth - rect.width - 4));
+      const width = Math.max(MIN_CONTEXT_MENU_WIDTH, Math.ceil(rect.width));
+      menu.style.width = `${width}px`;
+      const left = Math.max(4, Math.min(x + offsetX, window.innerWidth - width - 4));
       const top = Math.max(4, Math.min(y + offsetY, window.innerHeight - rect.height - 4));
       menu.style.left = `${left}px`;
       menu.style.top = `${top}px`;

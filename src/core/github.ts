@@ -2,7 +2,7 @@ import { type Ref, type Repository } from './git';
 import { describe, type Logger } from '../logging/log';
 import { parseRemoteTrackingRef } from './repository';
 
-type GithubRepo = { owner: string; repo: string; key: string };
+export type GithubRepo = { owner: string; repo: string; key: string };
 export type BranchSource = { repository: GithubRepo; branch: string };
 export type PullRequest = {
   number: number; title: string; state: string; head: BranchSource; base: string; target: GithubRepo; sha: string; url: string;
@@ -487,6 +487,33 @@ export class GithubClient {
       return runs;
     } catch (error) {
       span?.fail(error, { repo: target.key, branch });
+      throw error;
+    }
+  }
+
+  // 只读取某个工作流在指定分支上的最新运行记录，用于单工作流行刷新。
+  async workflowRuns(target: GithubRepo, branch: string, workflowId: number): Promise<WorkflowRun[]> {
+    if (!branch) { throw new Error('The pull request has no head branch.'); }
+    const span = this.logger?.begin('github', '拉取工作流运行记录', { repo: target.key, branch, workflowId }, 'debug');
+    try {
+      const [response, workflowNames] = await Promise.all([
+        this.get(`/repos/${target.key}/actions/workflows/${workflowId}/runs?branch=${encodeURIComponent(branch)}&per_page=100&page=1`) as Promise<RunsResponse>,
+        this.workflowNames(target).catch(error => {
+          this.logger?.warn('github', '读取工作流名称失败，回退到运行名称', { repo: target.key, error: describe(error) });
+          return new Map<number, string>();
+        })
+      ]);
+      if (!Array.isArray(response.workflow_runs)) { throw new Error('GitHub returned an invalid workflow run list.'); }
+      const runs = response.workflow_runs.map((run): WorkflowRun => ({
+        id: run.id, workflowId: run.workflow_id, name: run.name || `Workflow ${run.workflow_id}`,
+        workflowName: workflowNames.get(run.workflow_id), status: run.status, conclusion: run.conclusion,
+        number: run.run_number, event: run.event ?? '', createdAt: run.created_at ?? '',
+        url: safeWebUrl(run.html_url, `${githubWeb}${target.key}/actions/runs/${run.id}`)
+      })).sort(compareRunsNewestFirst);
+      span?.end({ count: runs.length });
+      return runs;
+    } catch (error) {
+      span?.fail(error, { repo: target.key, branch, workflowId });
       throw error;
     }
   }

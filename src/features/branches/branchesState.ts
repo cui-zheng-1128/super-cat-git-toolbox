@@ -1,6 +1,6 @@
 import type { FileIconDescriptor } from '../../fileIcons';
 import type { Node, TreeReader } from '../../treeModel';
-import type { BranchesState, RepoDto, TimelineRowDto } from '../../webview';
+import type { BranchesState, RepoDto, RepoOutcome, TimelineRowDto } from '../../webview';
 
 export type TimelineEntry = {
   id: string; key: string; root: string; branch: string; commits: Node[]; uncommitted?: Node; uncommittedLoaded: boolean;
@@ -14,10 +14,15 @@ export type BranchStateSources = {
   };
   timelineCache: ReadonlyMap<string, TimelineEntry>;
   loadingIds: ReadonlySet<string>;
+  outcomeScopes?: ReadonlyMap<string, RepoOutcome>;
   selectedId?: string;
   defaultBranch: string;
   hasRepositories: boolean;
 };
+
+export function scopeResultKey(root: string, branch: string): string {
+  return `${root}\0${branch}`;
+}
 
 function changeTone(change: { status: string; untracked?: boolean }): 'added' | 'modified' | 'deleted' | undefined {
   const code = change.status.charAt(0);
@@ -81,7 +86,9 @@ function repoDto(sources: BranchStateSources, node: Node): RepoDto {
     description: node.description, current: context.includes(':current'), dirty: context.includes(':dirty'),
     upstream: context.includes(':upstream'), deletable: context.includes(':deletable'),
     canCheckout: context.includes(':checkout'), canPull: context.includes(':pull'), expanded,
-    loading: sources.loadingIds.has(node.id), timelineKey: entry?.key || undefined,
+    loading: sources.loadingIds.has(node.id),
+    outcome: scope?.branch ? sources.outcomeScopes?.get(scopeResultKey(scope.root, scope.branch)) : undefined,
+    timelineKey: entry?.key || undefined,
     folderIcon: sources.fileIcons.resolveFolder(node.label, expanded), rows: []
   };
   for (const child of node.children ?? []) {

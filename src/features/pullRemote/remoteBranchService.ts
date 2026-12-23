@@ -27,7 +27,7 @@ export type RemoteBranchServicePorts = {
   repositories(): Repository[];
   refresh(root?: string): Promise<void>;
   track<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T | undefined>;
-  executeGit(cwd: string, args: string[], refresh?: boolean): Promise<void>;
+  executeGit(cwd: string, args: string[], refresh?: boolean, branch?: string): Promise<void>;
 };
 
 const forbiddenBranchCharacters = ['~', '^', ':', '?', '*', '[', '\\'];
@@ -233,8 +233,8 @@ export class RemoteBranchService {
       throw new Error(`${branch} already exists locally in ${repo.name}.`);
     }
     const trackingRef = `refs/remotes/${remote}/${branch}`;
-    await this.ports.executeGit(repo.root, ['fetch', '--no-tags', '--no-recurse-submodules', '--', remote, `+refs/heads/${branch}:${trackingRef}`], false);
-    await this.ports.executeGit(repo.root, ['branch', '--track', branch, trackingRef], false);
+    await this.ports.executeGit(repo.root, ['fetch', '--no-tags', '--no-recurse-submodules', '--', remote, `+refs/heads/${branch}:${trackingRef}`], false, branch);
+    await this.ports.executeGit(repo.root, ['branch', '--track', branch, trackingRef], false, branch);
   }
 
   async pullRemoteBranch(root: string, remote: string, branch: string): Promise<void> {

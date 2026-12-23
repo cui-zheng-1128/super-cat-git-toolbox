@@ -92,8 +92,9 @@ body {
 .context-menu {
   position: fixed;
   z-index: 1000;
-  min-width: 210px;
-  max-width: 340px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: none;
   padding: 4px;
   border-radius: 6px;
   border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, transparent));
@@ -108,7 +109,7 @@ body {
   cursor: pointer;
   font-size: 13px;
   line-height: 1.35;
-  white-space: normal;
+  white-space: nowrap;
 }
 
 .menu-item:hover:not(.disabled) {

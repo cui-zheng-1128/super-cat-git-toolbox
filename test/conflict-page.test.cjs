@@ -38,7 +38,8 @@ function createConflictPage() {
     posted,
     send(message) { for (const listener of windowListeners.get('message') ?? []) { listener({ data: message }); } },
     click(target) { for (const listener of appListeners.get('click') ?? []) { listener({ target }); } },
-    input(target) { for (const listener of appListeners.get('input') ?? []) { listener({ target }); } }
+    input(target) { for (const listener of appListeners.get('input') ?? []) { listener({ target }); } },
+    change(target) { for (const listener of appListeners.get('change') ?? []) { listener({ target }); } }
   };
 }
 
@@ -125,10 +126,14 @@ test('should list all conflicts per repository, mark decisions locally and submi
   const initialDetail = page.el('#detail').innerHTML;
   assert.ok(initialDetail.includes('src/a.ts'));
   assert.ok(initialDetail.includes('src/b.ts'));
-  assert.ok(initialDetail.includes('featureA'));
-  assert.ok(initialDetail.includes('mainA'));
-  assert.ok(initialDetail.includes('featureB'));
-  assert.ok(initialDetail.includes('mainB'));
+  assert.ok(initialDetail.includes('Lines 2–7'));
+  assert.ok(initialDetail.includes('data-layout="sideBySide"') && initialDetail.includes('diff-side-by-side'));
+  assert.ok(initialDetail.includes('diff-pane-current') && initialDetail.includes('diff-pane-incoming'));
+  assert.ok(initialDetail.includes('Current · HEAD') && initialDetail.includes('Incoming · abc123 (feature)'));
+  assert.ok(initialDetail.includes('mainA') && initialDetail.includes('featureA'), 'Pending conflict blocks render their current and incoming content inside the page.');
+  assert.ok(initialDetail.includes('diff-word-removed') && initialDetail.includes('diff-word-added'));
+  assert.ok(!initialDetail.includes('data-action="compare-file"') && !initialDetail.includes('Compare in VS Code'));
+  assert.match(initialDetail, /<option value="sideBySide" selected>Side by side<\/option>/, 'The embedded comparison defaults to side by side.');
   assert.ok(page.el('#summary').textContent.includes('0/2 conflicts'));
   const footer = page.el('#footer-actions').innerHTML;
   assert.ok(!footer.includes('Submit all'), 'Submit all must be merged into Continue.');
@@ -154,12 +159,14 @@ test('should list all conflicts per repository, mark decisions locally and submi
   assert.ok(markedHunk.includes('class="hunk-compact"'), 'A marked conflict collapses into one compact row.');
   assert.ok(markedHunk.includes('data-action="discard-hunk"'));
   assert.ok(markedHunk.includes('class="danger-button"'));
-  assert.ok(!markedHunk.includes('hunk-sides') && !markedHunk.includes('side-content'), 'A marked conflict hides both code sides.');
+  assert.ok(!markedHunk.includes('conflict-diff') && !markedHunk.includes('Compare in VS Code'), 'A marked conflict hides comparison and decision controls.');
   assert.ok(!markedHunk.includes('mainA') && !markedHunk.includes('featureA'), 'A marked conflict no longer repeats the original side contents.');
   assert.ok(!markedHunk.includes('choose-hunk'), 'A marked conflict must hide its four choice buttons.');
   assert.ok(!markedHunk.includes('edit-hunk'));
   const pendingHunk = /<article[^>]*data-path="src\/b\.ts"[^>]*>[\s\S]*?<\/article>/.exec(afterFirstChoice)[0];
-  assert.ok(pendingHunk.includes('hunk-sides') && pendingHunk.includes('mainB') && pendingHunk.includes('featureB'), 'Unmarked conflicts keep both code sides expanded.');
+  assert.ok(pendingHunk.includes('Keep current') && pendingHunk.includes('data-action="choose-hunk"'), 'Unmarked conflicts keep their decision actions.');
+  assert.ok(pendingHunk.includes('conflict-diff') && pendingHunk.includes('diff-side-by-side') && pendingHunk.includes('mainB') && pendingHunk.includes('featureB'), 'Unmarked conflicts keep their embedded comparison.');
+  assert.ok(!pendingHunk.includes('data-action="compare-file"') && !pendingHunk.includes('Compare in VS Code'));
   assert.equal((afterFirstChoice.match(/data-action="choose-hunk"/g) || []).length, 3, 'Only the remaining unmarked conflict keeps its choice buttons.');
   assert.equal((afterFirstChoice.match(/data-action="discard-hunk"/g) || []).length, 1);
 
@@ -172,7 +179,7 @@ test('should list all conflicts per repository, mark decisions locally and submi
   assert.equal((allMarked.match(/data-action="choose-hunk"/g) || []).length, 0);
   assert.equal((allMarked.match(/data-action="discard-hunk"/g) || []).length, 2);
   assert.equal((allMarked.match(/class="hunk-compact"/g) || []).length, 2, 'Every marked conflict uses the compact row.');
-  assert.ok(!allMarked.includes('hunk-sides'), 'No resolved conflict keeps expanded side panels.');
+  assert.ok(!allMarked.includes('conflict-diff') && !allMarked.includes('Compare in VS Code'), 'No resolved conflict keeps comparison controls.');
 
   page.click(actionTarget({ action: 'discard-hunk', path: 'src/a.ts', hunkIndex: '0', revision: 'revA' }));
   const discarded = lastMessage(page, 'discardHunk');
@@ -188,10 +195,11 @@ test('should list all conflicts per repository, mark decisions locally and submi
   assert.equal((afterDiscard.match(/data-action="discard-hunk"/g) || []).length, 1);
   const reopenedHunk = /<article[^>]*data-path="src\/a\.ts"[^>]*>[\s\S]*?<\/article>/.exec(afterDiscard)[0];
   assert.ok(reopenedHunk.includes('choose-hunk'));
-  assert.ok(reopenedHunk.includes('hunk-sides') && reopenedHunk.includes('mainA') && reopenedHunk.includes('featureA'), 'Discard restores the full conflict block.');
+  assert.ok(reopenedHunk.includes('conflict-diff') && reopenedHunk.includes('mainA') && reopenedHunk.includes('featureA'), 'Discard restores the embedded comparison as well as the decision actions.');
+  assert.ok(!reopenedHunk.includes('data-action="compare-file"') && !reopenedHunk.includes('Compare in VS Code'));
   assert.ok(!reopenedHunk.includes('hunk-compact'));
   assert.ok(!reopenedHunk.includes('discard-hunk'));
-  assert.ok(!reopenedHunk.includes('selected'));
+  assert.ok(!/choice-button[^"]*selected/.test(reopenedHunk), 'No choice button is marked selected after discarding.');
 
   page.click(actionTarget({ action: 'choose-hunk', choice: 'current', path: 'src/a.ts', hunkIndex: '0', revision: 'revA' }));
   assert.ok(!buttonTag(page.el('#footer-actions').innerHTML, 'continue').includes('disabled'));
@@ -212,12 +220,14 @@ test('should list all conflicts per repository, mark decisions locally and submi
   assert.ok(reopened);
   assert.equal(reopened.repoId, repo.id);
   const nextRound = {
-    ...detail, version: 3, files: [{ ...fileA, revision: 'revA2', hunks: [{ ...fileA.hunks[0], current: 'mainA2\\n', incoming: 'featureA2\\n' }] }],
+    ...detail, version: 3, files: [{ ...fileA, revision: 'revA2', hunks: [{ ...fileA.hunks[0], current: 'mainA2\n', incoming: 'featureA2\n' }] }],
     pending: 1, total: 1, resolvedFiles: 0, fileCount: 1
   };
   page.send({ type: 'repoDetail', repoId: repo.id, detail: nextRound, requestId: reopened.requestId });
-  assert.ok(page.el('#detail').innerHTML.includes('featureA2'));
-  assert.ok(!page.el('#detail').innerHTML.includes('✓ Current'), 'Local marks reset for the new conflict round.');
+  const nextRoundHtml = page.el('#detail').innerHTML;
+  assert.ok(nextRoundHtml.includes('conflict-diff') && nextRoundHtml.includes('mainA2') && nextRoundHtml.includes('featureA2'));
+  assert.ok(!nextRoundHtml.includes('data-action="compare-file"') && !nextRoundHtml.includes('Compare in VS Code'));
+  assert.ok(!nextRoundHtml.includes('✓ Current'), 'Local marks reset for the new conflict round.');
   assert.ok(buttonTag(page.el('#footer-actions').innerHTML, 'continue').includes('disabled'));
 
   // 已全部暂存的仓库仍可直接 Continue。
@@ -332,7 +342,7 @@ test('should keep pending edits in place across repositories and support abort, 
   const manualDetail = page.el('#detail').innerHTML;
   assert.ok(manualDetail.includes('✓ Manual edit'));
   assert.ok(manualDetail.includes('class="hunk-compact"'));
-  assert.ok(!manualDetail.includes('hunk-sides') && !manualDetail.includes('class="manual-input"'), 'A manually resolved conflict collapses and keeps only Discard.');
+  assert.ok(!manualDetail.includes('conflict-diff') && !manualDetail.includes('class="manual-input"'), 'A manually resolved conflict collapses and keeps only Discard.');
   assert.ok(manualDetail.includes('data-action="discard-hunk"'));
   assert.ok(page.el('#summary').textContent.includes('2/2 conflicts'));
 
@@ -579,4 +589,69 @@ test('should update only the changed conflict file while preserving local edits 
   assert.ok(!afterRemoval.includes('src/a.ts'));
   assert.ok(afterRemoval.includes('src/b.ts') && afterRemoval.includes('✓ Current'));
   assert.ok(page.el('#summary').textContent.includes('1/1 conflicts'));
+});
+
+test('should render an embedded native-style conflict diff per pending hunk and switch layouts without leaving the page', () => {
+  const page = createConflictPage();
+  const op = operation('rebase');
+  const repo = summary('C:\\work\\alpha', 'alpha', op, { pending: 2, total: 2 });
+  page.send({ type: 'repos', repos: [repo] });
+  const detailRequest = lastMessage(page, 'openDetail');
+  const file = {
+    path: 'src/a.ts', status: 'UU', summary: 'Both modified', mode: 'text', revision: 'revA',
+    hunks: [
+      {
+        index: 0, startLine: 2, endLine: 12,
+        current: 'same line\nold value\nunsafe <tag>\nextra current\n',
+        incoming: 'same line\nnew value\n',
+        currentLabel: 'HEAD', incomingLabel: 'feature'
+      },
+      { index: 1, startLine: 20, endLine: 24, current: 'only current\n', incoming: 'only incoming\n', currentLabel: 'HEAD', incomingLabel: 'feature' }
+    ],
+    canStage: false, staged: false, binary: false, currentExists: true, incomingExists: true, baseExists: true
+  };
+  page.send({ type: 'repoDetail', repoId: repo.id, requestId: detailRequest.requestId, detail: {
+    id: repo.id, name: 'alpha', root: repo.root, operation: op, version: 1, files: [file], staged: [],
+    pending: 2, total: 2, resolvedFiles: 0, fileCount: 1, ready: false, canSubmit: false, canContinue: false, canAbort: true
+  } });
+  let html = page.el('#detail').innerHTML;
+  assert.ok(!html.includes('data-action="compare-file"') && !html.includes('Compare in VS Code'), 'Conflict comparison lives inside the page and has no external compare buttons.');
+  assert.ok(html.includes('conflict-diff') && html.includes('diff-side-by-side') && html.includes('data-layout="sideBySide"'));
+  assert.ok(html.includes('diff-pane-current') && html.includes('diff-pane-incoming'));
+  assert.ok(html.includes('Current · HEAD') && html.includes('Incoming · feature'));
+  assert.ok(html.includes('same line') && html.includes('extra current'));
+  assert.ok(html.includes('<span class="diff-word-removed">old</span> value'));
+  assert.ok(html.includes('<span class="diff-word-added">new</span> value'));
+  assert.ok(html.includes('unsafe &lt;tag&gt;') && !html.includes('<tag>'), 'Conflict text is escaped before rendering.');
+  assert.ok(html.includes('diff-line diff-removed') && html.includes('diff-line diff-added') && html.includes('diff-line diff-filler'), 'Side-by-side rows align removed lines, added lines and empty fillers.');
+  assert.ok(html.includes('diff-word-removed') && html.includes('diff-word-added'), 'Paired changed lines highlight the differing tokens.');
+  assert.match(html, /<option value="sideBySide" selected>Side by side<\/option>/, 'Pending hunks expose the side-by-side/inline selector directly.');
+  assert.equal((html.match(/<select class="compare-layout"/g) || []).length, 2, 'Each pending conflict owns its layout selector.');
+
+  page.click(actionTarget({ action: 'choose-hunk', choice: 'incoming', path: 'src/a.ts', hunkIndex: '1', revision: 'revA' }));
+  assert.ok(page.el('#detail').innerHTML.includes('✓ Incoming'));
+
+  const select = { value: 'inline', closest(selector) { return selector === 'select.compare-layout' ? select : null; } };
+  page.change(select);
+  html = page.el('#detail').innerHTML;
+  assert.ok(html.includes('data-layout="inline"') && html.includes('diff-inline') && !html.includes('diff-side-by-side'));
+  assert.ok(html.includes('diff-line diff-removed') && html.includes('diff-line diff-added'));
+  assert.ok(html.includes('diff-word-removed') && html.includes('diff-word-added'));
+  assert.ok(html.includes('<span class="diff-word-removed">old</span> value'));
+  assert.ok(html.includes('<span class="diff-word-added">new</span> value'));
+  assert.ok(html.includes('extra current'));
+  assert.match(html, /<option value="inline" selected>Inline<\/option>/);
+  assert.equal((html.match(/<select class="compare-layout"/g) || []).length, 1, 'Resolved conflicts stay compact after switching layout.');
+  assert.ok(html.includes('✓ Incoming'), 'Switching layout preserves local conflict decisions.');
+  assert.ok(!page.posted.some(message => message.type === 'compareFile'), 'Layout switching is local and never asks the host to open another tab.');
+
+  const binaryFile = { ...file, path: 'logo.png', mode: 'whole-file', binary: true, hunks: [] };
+  page.send({ type: 'repoDetail', repoId: repo.id, requestId: detailRequest.requestId, detail: {
+    id: repo.id, name: 'alpha', root: repo.root, operation: op, version: 2, files: [binaryFile], staged: [],
+    pending: 1, total: 1, resolvedFiles: 0, fileCount: 1, ready: false, canSubmit: false, canContinue: false, canAbort: true
+  } });
+  const withBinary = page.el('#detail').innerHTML;
+  assert.ok(withBinary.includes('logo.png'));
+  assert.ok(!withBinary.includes('conflict-diff'), 'Binary and whole-file conflicts do not render a text diff box.');
+  assert.ok(!withBinary.includes('data-action="compare-file"'));
 });

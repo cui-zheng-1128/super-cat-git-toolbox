@@ -64,18 +64,39 @@ export function registerDiffDocuments(isKnownRoot: (root: string) => boolean) {
 
 export type DiffLayout = 'sideBySide' | 'inline';
 
+async function waitForActiveDiff(right: vscode.Uri): Promise<boolean> {
+  if (!vscode.window.tabGroups || typeof vscode.TabInputTextDiff !== 'function') { return false; }
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const input = vscode.window.tabGroups.activeTabGroup?.activeTab?.input;
+    if (input instanceof vscode.TabInputTextDiff && input.modified.toString() === right.toString()) { return true; }
+    await new Promise<void>(resolve => setTimeout(resolve, 25));
+  }
+  return false;
+}
+
+export async function openNativeDiff(left: vscode.Uri, right: vscode.Uri, title: string, layout: DiffLayout = 'sideBySide'): Promise<void> {
+  await Promise.all([vscode.workspace.openTextDocument(left), vscode.workspace.openTextDocument(right)]);
+  await vscode.commands.executeCommand('vscode.diff', left, right, title, { preview: true });
+  const command = layout === 'inline' ? 'diffEditor.setViewMode.inline' : 'diffEditor.setViewMode.sideBySide';
+  try {
+    // 无参数命令只作用于当前活动差异编辑器，需等它真正成为活动编辑器后再执行；
+    // 否则按修改侧资源定位目标，避免误改其他已打开的差异编辑器。
+    if (await waitForActiveDiff(right)) {
+      await vscode.commands.executeCommand(command);
+    } else {
+      await vscode.commands.executeCommand(command, right);
+    }
+  } catch (error) {
+    throw new Error(`Could not switch the diff editor to ${layout} view.`, { cause: error });
+  }
+}
+
 export async function showDiff({ repo, change, span }: FileDiff, layout: DiffLayout = 'sideBySide', native?: NativeGit): Promise<void> {
   const left = versionUri(repo.root, change.oldPath ?? change.path, change.status.startsWith('A') ? undefined : span.left, native);
   const deleted = change.status.startsWith('D');
   const right = span.worktree && !deleted ? vscode.Uri.file(safePath(span.worktree, change.path))
     : versionUri(repo.root, change.path, deleted ? undefined : span.right, native);
-  await Promise.all([vscode.workspace.openTextDocument(left), vscode.workspace.openTextDocument(right)]);
-  await vscode.commands.executeCommand('vscode.diff', left, right, `${repo.name}: ${change.path}`, { preview: true });
-  try {
-    await vscode.commands.executeCommand(layout === 'inline' ? 'diffEditor.setViewMode.inline' : 'diffEditor.setViewMode.sideBySide');
-  } catch {
-    // 较旧版本的 VS Code 只提供差异编辑器布局菜单，但比较窗口仍会正常打开。
-  }
+  await openNativeDiff(left, right, `${repo.name}: ${change.path}`, layout);
 }
 
 // 源码已检出时打开工作树文件，否则打开只读的源码版本。

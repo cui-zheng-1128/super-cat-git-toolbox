@@ -29,6 +29,8 @@ export type Repository = {
   head?: string;
   branch?: string;
   operation?: RepositoryOperation;
+  // 索引中仍有未合并条目时才算存在真实冲突，仅进行中的操作标记不代表有冲突。
+  conflicted?: boolean;
   dirty: boolean;
   otherWorktreeDirty: Record<string, boolean>;
   local: Ref[];
@@ -303,7 +305,7 @@ export async function snapshot(root: string, signal?: AbortSignal): Promise<Repo
     return parseStatus(output).dirty;
   });
   return {
-    root, commonDir, name: basename(root), ...statusInfo, ...(operation ? { operation } : {}),
+    root, commonDir, name: basename(root), ...statusInfo, conflicted: !!unmerged, ...(operation ? { operation } : {}),
     local, tracking, remotes: fetchRemotes,
     otherWorktrees, otherWorktreeDirty: Object.fromEntries(paths.map((path, index) => [path, dirty[index]]))
   };

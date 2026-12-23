@@ -8,7 +8,10 @@ export type CommitMenuCapabilities = {
 };
 
 export type BranchMenuCapabilities = {
+  isDefaultBranch: boolean;
   canShowPullRequests: boolean;
+  canOpenRemoteWorkflow: boolean;
+  canFetchAll: boolean;
   canMerge: boolean;
   canAddBranchRepos: boolean;
   canDeleteRepositoryBranch: boolean;
@@ -25,17 +28,21 @@ export function normalizedCommitMessage(message: string | undefined): string {
 export function buildBranchMenu(node: Node, capabilities: BranchMenuCapabilities): BranchMenuItem[] {
   const context = node.context ?? '';
   if (context.startsWith('catBranch')) {
+    const primary: BranchMenuItem = capabilities.isDefaultBranch
+      ? { id: 'fetchAllFromRemote', label: 'Fetch All from Remote', enabled: capabilities.canFetchAll, separatorAfter: true }
+      : { id: 'showPullRequests', label: 'View Pull Requests', enabled: capabilities.canShowPullRequests, separatorAfter: true };
     return [
-      { id: 'showPullRequests', label: 'View Pull Requests', enabled: capabilities.canShowPullRequests, separatorAfter: true },
+      primary,
       { id: 'copyBranchName', label: 'Copy Branch Name', enabled: !!node.label, separatorAfter: true },
       { id: 'addBranchRepos', label: 'Add to Repositories…', enabled: capabilities.canAddBranchRepos },
       { id: 'deleteBranchEverywhere', label: 'Delete Branch Everywhere…', enabled: capabilities.canDeleteBranchEverywhere, danger: true }
     ];
   }
   if (context.startsWith('catRepo')) {
-    const items: BranchMenuItem[] = [
-      { id: 'showRepoPullRequest', label: 'View Pull Request', enabled: capabilities.canShowPullRequests, separatorAfter: true }
-    ];
+    const primary: BranchMenuItem = capabilities.isDefaultBranch
+      ? { id: 'viewRemoteWorkflow', label: 'View Remote Workflow', enabled: capabilities.canOpenRemoteWorkflow, separatorAfter: true }
+      : { id: 'showRepoPullRequest', label: 'View Pull Request', enabled: capabilities.canShowPullRequests, separatorAfter: true };
+    const items: BranchMenuItem[] = [primary];
     if (capabilities.canMerge) { items.push({ id: 'git.merge', label: 'Merge into Current Branch…', enabled: true }); }
     items.push({ id: 'git.deleteBranch', label: 'Delete Branch Here…', enabled: capabilities.canDeleteRepositoryBranch, danger: true });
     return items;

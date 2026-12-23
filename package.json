@@ -2,7 +2,7 @@
   "name": "super-cat-git-toolbox",
   "displayName": "Super Cat's Git Toolbox",
   "description": "Super Cat knows how to use Git, and here is its toolbox.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "super-cat-1128",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
@@ -76,6 +76,28 @@
           ],
           "default": "info",
           "description": "Log verbosity for the Super Cat's Git Toolbox output channel. Logs stay in the Output panel for the current session. Credentials and tokens are masked.",
+          "scope": "window"
+        },
+        "superCat.commitCount": {
+          "type": "number",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Number of recent commits loaded when a repository row is expanded.",
+          "scope": "window"
+        },
+        "superCat.runCount": {
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 50,
+          "description": "Number of newest workflow runs shown under each workflow in the Pull Requests view.",
+          "scope": "window"
+        },
+        "superCat.expandBranchesOnStartup": {
+          "type": "boolean",
+          "default": true,
+          "description": "Expand branch groups in the Local Branches view when the extension activates.",
           "scope": "window"
         }
       }
@@ -338,6 +360,22 @@
         "title": "Open on GitHub",
         "icon": "$(globe)",
         "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.clearPullRequests",
+        "title": "Clear Pull Requests",
+        "icon": "$(clear-all)",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.viewRemoteWorkflow",
+        "title": "View Remote Workflow",
+        "category": "Super Cat's Git Toolbox"
+      },
+      {
+        "command": "superCat.fetchAllFromRemote",
+        "title": "Fetch All from Remote",
+        "category": "Super Cat's Git Toolbox"
       }
     ],
     "menus": {
@@ -353,14 +391,19 @@
           "group": "navigation@4"
         },
         {
+          "command": "superCat.clearPullRequests",
+          "when": "view == superCat.pullRequests && superCat.hasPullRequests",
+          "group": "navigation@1"
+        },
+        {
           "command": "superCat.expandPullRequests",
           "when": "view == superCat.pullRequests && superCat.hasPullRequests && !superCat.pullsExpanded",
-          "group": "navigation@1"
+          "group": "navigation@2"
         },
         {
           "command": "superCat.collapsePullRequests",
           "when": "view == superCat.pullRequests && superCat.hasPullRequests && superCat.pullsExpanded",
-          "group": "navigation@1"
+          "group": "navigation@2"
         },
         {
           "command": "superCat.showConflicts",
@@ -410,6 +453,18 @@
         },
         {
           "command": "superCat.showRepoPullRequest",
+          "when": "false"
+        },
+        {
+          "command": "superCat.clearPullRequests",
+          "when": "superCat.hasPullRequests"
+        },
+        {
+          "command": "superCat.viewRemoteWorkflow",
+          "when": "false"
+        },
+        {
+          "command": "superCat.fetchAllFromRemote",
           "when": "false"
         },
         {

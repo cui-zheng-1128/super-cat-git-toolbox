@@ -27,6 +27,29 @@ function init(repo) {
   git(repo, 'config', 'core.autocrlf', 'false');
 }
 
+test('should only report a repository as conflicted while unmerged index entries remain', async t => {
+  const repo = await fixture(t);
+  init(repo);
+  await writeFile(join(repo, 'a.txt'), 'base\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-m', 'base');
+  git(repo, 'switch', '-c', 'feature');
+  await writeFile(join(repo, 'a.txt'), 'feature\n');
+  git(repo, 'commit', '-am', 'feature change');
+  git(repo, 'switch', 'main');
+  await writeFile(join(repo, 'a.txt'), 'main\n');
+  git(repo, 'commit', '-am', 'main change');
+  try { git(repo, 'merge', '--no-edit', 'feature'); } catch { /* expected conflict */ }
+  const conflicted = await snapshot(repo);
+  assert.equal(conflicted.operation?.kind, 'merge');
+  assert.equal(conflicted.conflicted, true);
+  await writeFile(join(repo, 'a.txt'), 'resolved\n');
+  git(repo, 'add', 'a.txt');
+  const resolved = await snapshot(repo);
+  assert.equal(resolved.operation?.kind, 'merge', 'The operation marker stays until the merge is committed.');
+  assert.equal(resolved.conflicted, false, 'Once every conflict is staged the repository no longer reports an active conflict.');
+});
+
 test('should discover nested repositories and linked worktrees exactly once', async t => {
   const folder = await fixture(t);
   const repo = join(folder, 'a', 'repo');

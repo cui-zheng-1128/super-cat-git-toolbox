@@ -4,13 +4,13 @@ import { registerGitActions } from './actions';
 import { type DiffLayout, registerDiffDocuments, showDiff, showFile } from './diff';
 import { FileIconResolver } from './fileIcons';
 import { type Change, type Commit, commitChanges, compactableDirectories, discover, mapLimited, readGitState, readHead, recentCommits, type Repository, setGitLogger, snapshot, statusDirty, worktreeChanges } from './core/git';
-import { GithubClient, type GithubClientCache, mergePulls, parseGithubRemote, type PullRequest, resolveBranchSource } from './core/github';
-import { createPullRequestsState, isPullNode, cacheMatchesPull, isWorkflowCacheFresh, plural, pullNode, pullRequestsTitle, repositoryNode, restoreCachedWorkflows, updatePullNodeContext, workflowGroupsOf } from './features/pulls/pullPresentation';
+import { GithubClient, type GithubClientCache, type GithubRepo, mergePulls, parseGithubRemote, type PullRequest, resolveBranchSource } from './core/github';
+import { createPullRequestsState, isPullNode, cacheMatchesPull, isWorkflowCacheFresh, plural, pullNode, repositoryNode, restoreCachedWorkflows, updatePullNodeContext, updateWorkflowRunsPreservingState, workflowGroupsOf } from './features/pulls/pullPresentation';
 import { WorkflowService } from './features/pulls/workflowService';
 import { queryOpenPulls } from './features/pulls/pullQuery';
 import { availabilityKey, PullAvailabilityService } from './features/pulls/pullAvailabilityService';
 import { buildBranchMenu, normalizedCommitMessage } from './features/branches/branchMenu';
-import { createBranchesState, type TimelineEntry } from './features/branches/branchesState';
+import { createBranchesState, scopeResultKey, type TimelineEntry } from './features/branches/branchesState';
 import { describe } from './logging/log';
 import { createExtensionLogging } from './logging/output';
 import { notify, showError } from './vscode/dialogs';
@@ -24,11 +24,22 @@ import type { PullPageRepo } from './features/pullRemote/pullPage';
 import { dirtyAt, isPathInside, sameFsPath, worktreeOf } from './core/repository';
 import { files, Tree } from './tree';
 import { notice, type FileDiff, type Node, type Scope } from './treeModel';
-import { type BranchesClientMessage, BranchesWebviewProvider, type BranchMenuItem, type PullRequestsClientMessage, PullRequestsWebviewProvider } from './webview';
+import { type BranchesClientMessage, BranchesWebviewProvider, type BranchMenuItem, type PullRequestsClientMessage, PullRequestsWebviewProvider, type RepoOutcome } from './webview';
 
 type Source = { repo: Repository; branch?: string; oid?: string };
-type PullQuery = { scopes: Scope[]; label: string };
+type BranchResult = { prs: PullRequest[]; issue?: string };
 type RootEntry = { root: string; state: string; repo?: Repository; issue?: Node };
+const REPO_RESULT_FLASH_MS = 2_000;
+const PULLS_PROMPT = 'Choose View Pull Requests on a repository or a branch.';
+
+function boundedCount(value: unknown, fallback: number, max: number): number {
+  const numeric = typeof value === 'number' && Number.isFinite(value) ? Math.floor(value) : fallback;
+  return Math.min(max, Math.max(1, numeric));
+}
+
+function branchResultKey(root: string, branch: string): string {
+  return `${root}\0${branch}`;
+}
 
 function contextOf(kind: string, flags: Record<string, boolean>): string {
   return [kind, ...Object.entries(flags).filter(([, on]) => on).map(([flag]) => flag)].join(':');
@@ -48,7 +59,7 @@ export function activate(context: vscode.ExtensionContext) {
   const iconStarted = Date.now();
   fileIcons.load();
   logger.debug('icons', '文件图标主题加载完成', { fonts: fileIcons.getFonts().length, elapsedMs: Date.now() - iconStarted });
-  let pullsMessage = 'Choose View Pull Requests on a repository or a branch.';
+  let pullsMessage = PULLS_PROMPT;
   let selectedId: string | undefined;
   let webviewSyncPending = false;
   let pullsSyncPending = false;
@@ -81,14 +92,20 @@ export function activate(context: vscode.ExtensionContext) {
   let pendingDirtyAll = false;
   const pendingDirtyRoots = new Set<string>();
   let defaultBranch = vscode.workspace.getConfiguration('superCat').get<string>('defaultBranch', 'main').trim() || 'main';
+  const readConfig = () => vscode.workspace.getConfiguration('superCat');
+  let commitCount = boundedCount(readConfig().get<number>('commitCount', 5), 5, 100);
+  let runCount = boundedCount(readConfig().get<number>('runCount', 3), 3, 50);
+  let expandBranchesOnStartup = readConfig().get<boolean>('expandBranchesOnStartup', true);
   const loadingChanges = new Map<string, Promise<void>>();
   const loadingTimelines = new Map<string, Promise<void>>();
   const loadingRepos = new Set<string>();
   const timelineCache = new Map<string, TimelineEntry>();
-  let lastPulls: PullQuery | undefined;
+  let pullScopes: Scope[] = [];
+  const branchResults = new Map<string, BranchResult>();
   let pullQueryGeneration = 0;
   let activePullQuery: AbortController | undefined;
   const pullRequestsByNode = new Map<string, PullRequest>();
+  const recentResults = new Map<string, { outcome: RepoOutcome; timer: ReturnType<typeof setTimeout> }>();
   // 仓库目标解析在会话内复用；可用性检查刚拿到的开放 PR 仅由紧随其后的列表查询消费一次。
   const githubCache: GithubClientCache = { targets: new Map(), prefetchedPulls: new Map(), workflowNames: new Map() };
   const workflowService = new WorkflowService({
@@ -98,6 +115,7 @@ export function activate(context: vscode.ExtensionContext) {
     isDisposed: () => disposed,
     isPollingActive: () => pullsProvider.visible,
     githubToken: async silent => silent ? (await getSilentGithubSession())?.accessToken : (await getGithubSession(logger)).accessToken,
+    runLimit: () => runCount,
     busy: (key, views, run) => busy(key, views, run),
     cancellable: (key, run) => cancellable(key, run),
     syncToggleContext: () => syncPullsToggleContext(),
@@ -139,6 +157,38 @@ export function activate(context: vscode.ExtensionContext) {
 
   function setContext(key: string, value: boolean) {
     void vscode.commands.executeCommand('setContext', key, value);
+  }
+
+  // 操作结果只让实际执行操作的分支下对应仓库行短暂显示绿色对号或红色叉号。
+  function markRepoResult(root: string, outcome: RepoOutcome, branch?: string): void {
+    const resolvedBranch = branch ?? repos.get(root)?.branch;
+    if (!resolvedBranch) { return; }
+    const key = scopeResultKey(root, resolvedBranch);
+    const existing = recentResults.get(key);
+    if (existing) { clearTimeout(existing.timer); }
+    const timer = setTimeout(() => {
+      const current = recentResults.get(key);
+      if (current?.timer !== timer) { return; }
+      recentResults.delete(key);
+      if (!disposed) { syncBranchesWebview(); }
+    }, REPO_RESULT_FLASH_MS);
+    recentResults.set(key, { outcome, timer });
+    syncBranchesWebview();
+  }
+
+  function githubRemoteOf(repo: Repository): GithubRepo | undefined {
+    const parsed = repo.remotes.flatMap(remote => {
+      const github = parseGithubRemote(remote.url);
+      return github ? [{ name: remote.name, github }] : [];
+    });
+    return (parsed.find(entry => entry.name === 'origin') ?? parsed[0])?.github;
+  }
+
+  function isDefaultBranchNode(node: Node | undefined): boolean {
+    if (!node?.context) { return false; }
+    if (node.context.startsWith('catBranch')) { return node.label === defaultBranch; }
+    if (node.context.startsWith('catRepo')) { return node.scopes?.[0]?.branch === defaultBranch; }
+    return false;
   }
 
   // 内置 Git 扩展可用时优先使用；调用方保留独立实现作为回退。
@@ -236,7 +286,7 @@ export function activate(context: vscode.ExtensionContext) {
 
   function timelineKey(repo: Repository, branch: string): string {
     const head = repo.local.find(ref => ref.name === branch)?.oid ?? '';
-    return `${repo.root}\0${branch}\0${head}`;
+    return `${repo.root}\0${branch}\0${head}\0${commitCount}`;
   }
 
   function makeUncommittedNode(repo: Repository, branch: string): Node {
@@ -304,6 +354,7 @@ export function activate(context: vscode.ExtensionContext) {
       branchesProvider.setIconFonts(fileIcons.getFonts());
       const state = createBranchesState({
         tree: branchesTree, fileIcons, timelineCache, loadingIds: loadingRepos,
+        outcomeScopes: new Map(Array.from(recentResults, ([key, entry]) => [key, entry.outcome] as const)),
         selectedId, defaultBranch, hasRepositories: repos.size > 0
       });
       branchesProvider.setState(state);
@@ -349,9 +400,10 @@ export function activate(context: vscode.ExtensionContext) {
       const commits = await busy('superCat.refreshing', ['superCat.branches'], () =>
         cancellable('superCat.refreshing', async signal => {
           signal.throwIfAborted();
-          const native = await nativeRead('recentCommits', git => git.recentCommits(repo.root, head.oid, 5));
+          const limit = commitCount;
+          const native = await nativeRead('recentCommits', git => git.recentCommits(repo.root, head.oid, limit));
           signal.throwIfAborted();
-          return native ?? recentCommits(repo.root, head.oid, 5, signal);
+          return native ?? recentCommits(repo.root, head.oid, limit, signal);
         }));
       if (!commits || disposed) { logger.info('timeline', '时间线加载已停止', { repo: repo.name, branch }); return; }
       const live = repos.get(repo.root);
@@ -557,13 +609,13 @@ export function activate(context: vscode.ExtensionContext) {
       })
       };
     });
-    branchesTree.seedDefaultExpansion(branches.map(branch => branch.id), true);
+    branchesTree.seedDefaultExpansion(branches.map(branch => branch.id), expandBranchesOnStartup);
     branchesTree.setRoots([...branches, ...issues], retainedTimelineNodeIds());
-    setContext('superCat.hasConflicts', [...repos.values()].some(repo => !!repo.operation));
+    setContext('superCat.hasConflicts', [...repos.values()].some(repo => !!repo.conflicted));
     syncBranchToggleContext();
     const selected = selectedId ? branchesTree.find(selectedId) : undefined;
     if (!selected) { selectedId = undefined; }
-    if (selected) { void pullAvailabilityService.prepare(selected).catch(report); }
+    if (selected && !isDefaultBranchNode(selected)) { void pullAvailabilityService.prepare(selected).catch(report); }
     logger.debug('publish', '发布分支视图', { branches: branches.length, repositories: repos.size, issues: issues.length, selected: selectedId ?? '' });
     syncBranchesWebview();
   }
@@ -931,8 +983,13 @@ export function activate(context: vscode.ExtensionContext) {
     const all = uniqueRepositories([...repos.values()]);
     const branchName = node.context?.startsWith('catBranch:') ? node.label : undefined;
     const repoTarget = repo && live ? { repo: live, branch: repo.branch } : undefined;
+    const isDefaultBranch = isDefaultBranchNode(node);
+    const isBranchNode = !!node.context?.startsWith('catBranch');
     return {
-      canShowPullRequests: (node.context?.startsWith('catBranch') || !!repo) && pullAvailabilityService.prEnabled(scopes),
+      isDefaultBranch,
+      canShowPullRequests: !isDefaultBranch && (isBranchNode || !!repo) && pullAvailabilityService.prEnabled(scopes),
+      canOpenRemoteWorkflow: !!repo && !!githubRemoteOf(repo.repo),
+      canFetchAll: isBranchNode && scopes.some(item => repos.has(item.root)),
       canMerge: !!repoTarget && !live?.operation && live?.branch === repoTarget.branch,
       canAddBranchRepos: !!branchName && canAddBranchToRepository(all, branchName),
       canDeleteRepositoryBranch: !!repoTarget && canDeleteRepositoryBranch(repoTarget.repo, repoTarget.branch, defaultBranch),
@@ -940,16 +997,32 @@ export function activate(context: vscode.ExtensionContext) {
     };
   }
 
-  // 分支可用性检查和 PR 列表共用同一套目标解析、来源过滤逻辑。
+  function mergePullScopes(existing: readonly Scope[], incoming: readonly Scope[]): Scope[] {
+    const result = existing.map(scope => ({ ...scope }));
+    const hasRepoWide = (root: string) => result.some(scope => scope.root === root && scope.branch === undefined);
+    for (const scope of incoming) {
+      if (scope.branch === undefined) {
+        if (hasRepoWide(scope.root)) { continue; }
+        for (let index = result.length - 1; index >= 0; index--) {
+          if (result[index].root === scope.root) { result.splice(index, 1); }
+        }
+        result.push({ ...scope });
+      } else {
+        if (hasRepoWide(scope.root)) { continue; }
+        if (result.some(item => item.root === scope.root && item.branch === scope.branch)) { continue; }
+        result.push({ ...scope });
+      }
+    }
+    return result;
+  }
+
+  // 分支可用性检查和 PR 列表共用同一套目标解析、来源过滤逻辑；多次入口累加查询范围而不是替换。
   async function showPullRequests(node: Node, selection?: Node[]) {
-    const scopes = selectedScopes(node, selection);
-    resolveSources(scopes);
-    const query: PullQuery = { scopes, label: 'Open pull requests' };
-    lastPulls = query;
-    pullsProvider.setTitle(pullRequestsTitle(scopes));
-    logger.info('pr', '显示开放 PR', { scopes: scopes.length });
+    const incoming = selectedScopes(node, selection);
+    resolveSources(incoming);
+    pullScopes = mergePullScopes(pullScopes, incoming);
+    logger.info('pr', '加入开放 PR 查询范围', { added: incoming.length, total: pullScopes.length });
     setContext('superCat.hasPullRequests', true);
-    pullsTree.expandTopLevelOnly(true);
     syncPullsToggleContext();
     syncPullsWebview();
     try {
@@ -957,134 +1030,178 @@ export function activate(context: vscode.ExtensionContext) {
     } catch (error) {
       logger.debug('pr', '无法聚焦 Pull Requests 视图，继续加载数据', { error: describe(error) });
     }
-    if (lastPulls !== query) { return; }
-    await runPulls(query);
+    if (!pullScopes.length) { return; }
+    await runPulls(false);
   }
 
-  async function runPulls(query: PullQuery, fresh = false) {
+  function buildPullGroups() {
+    let total = 0;
+    let cacheHits = 0;
+    const pullRequests = new Map<string, PullRequest>();
+    const perRepo = new Map<string, { prs: { pr: PullRequest; branch: string }[]; issues: Set<string> }>();
+    for (const [key, result] of branchResults) {
+      const separator = key.indexOf('\0');
+      const root = key.slice(0, separator);
+      const branch = key.slice(separator + 1);
+      const entry = perRepo.get(root) ?? { prs: [], issues: new Set<string>() };
+      for (const pr of result.prs) { entry.prs.push({ pr, branch }); }
+      if (result.issue) { entry.issues.add(result.issue); }
+      perRepo.set(root, entry);
+    }
+    const repoOrder: Repository[] = [];
+    const seen = new Set<string>();
+    for (const scope of pullScopes) {
+      const repo = repos.get(scope.root);
+      if (repo && !seen.has(repo.root)) { seen.add(repo.root); repoOrder.push(repo); }
+    }
+    for (const root of perRepo.keys()) {
+      const repo = repos.get(root);
+      if (repo && !seen.has(repo.root)) { seen.add(repo.root); repoOrder.push(repo); }
+    }
+    const groups = repoOrder.flatMap(repo => {
+      const entry = perRepo.get(repo.root);
+      if (!entry) { return []; }
+      const pulls = mergePulls(entry.prs.map(item => ({ pr: item.pr, repo: repo.root }))).map(found => {
+        const node = pullNode(found, repo.root);
+        const cached = workflowService.cache.get(node.id);
+        if (cached && isWorkflowCacheFresh(cached) && cacheMatchesPull(cached, found.pr)) {
+          cacheHits++;
+          cached.pr = found.pr;
+          if (cached.runs.length) {
+            restoreCachedWorkflows(pullsTree, node, cached, runCount);
+          } else {
+            node.runsLoaded = true;
+            node.children = [notice(`${node.id}:none`, 'No workflow runs')];
+          }
+        }
+        pullRequests.set(node.id, found.pr);
+        return node;
+      });
+      const issueNodes = [...entry.issues].map(message => notice(`pr-issue:${repo.root}:${message}`, message));
+      total += pulls.length;
+      const children = [...pulls, ...issueNodes];
+      return children.length ? [{ ...repositoryNode(repo, `pulls:${repo.root}`, children, plural(pulls.length, 'pull request')), expanded: true }] : [];
+    });
+    return { groups, total, pullRequests, cacheHits };
+  }
+
+  function applyPullSnapshot(interim = false) {
+    const snapshot = buildPullGroups();
+    pullRequestsByNode.clear();
+    for (const [id, pr] of snapshot.pullRequests) { pullRequestsByNode.set(id, pr); }
+    for (const [id, cached] of [...workflowService.cache]) {
+      const currentPr = snapshot.pullRequests.get(id);
+      if (!currentPr || !isWorkflowCacheFresh(cached) || !cacheMatchesPull(cached, currentPr)) {
+        workflowService.cache.delete(id);
+      }
+    }
+    if (!interim || snapshot.groups.length) { pullsMessage = snapshot.groups.length ? '' : 'No pull requests found.'; }
+    pullsTree.releaseForcedExpansion();
+    pullsTree.seedDefaultExpansion(snapshot.groups.map(group => group.id), true);
+    pullsTree.setRoots(snapshot.groups);
+    syncPullsToggleContext();
+    syncPullsWebview();
+    return snapshot;
+  }
+
+  async function runPulls(fresh = false) {
     const queryId = ++pullQueryGeneration;
     activePullQuery?.abort();
     const queryController = new AbortController();
     activePullQuery = queryController;
     const isCurrent = () => !disposed && pullQueryGeneration === queryId;
     try {
+      pullScopes = pullScopes.filter(scope => repos.has(scope.root));
       // 没有 GitHub 远程仓库的本地仓库不会产生 PR，整组隐藏而不是显示“未配置远程”的错误提示。
-      const pullSources = resolveSources(query.scopes).filter(({ repo }) => repo.remotes.some(remote => !!parseGithubRemote(remote.url)));
+      const pullSources = resolveSources(pullScopes).filter(({ repo }) => repo.remotes.some(remote => !!parseGithubRemote(remote.url)));
       const branches = pullSources.flatMap(({ repo, branch }) =>
         (branch === undefined ? repo.local : repo.local.filter(ref => ref.name === branch)).map(ref => {
           try { return { repo, branch: ref.name, source: resolveBranchSource(repo, ref), issue: undefined }; }
           catch (error) { return { repo, branch: ref.name, source: undefined, issue: describe(error) }; }
         }));
-      const needsAuth = branches.some(branch => branch.source);
+      const activeKeys = new Set(branches.map(item => branchResultKey(item.repo.root, item.branch)));
+      for (const key of [...branchResults.keys()]) {
+        if (!activeKeys.has(key)) { branchResults.delete(key); }
+      }
+      const needsAuth = branches.some(item => item.source);
       const session = needsAuth ? await getGithubSession(logger) : undefined;
       if (!isCurrent()) { return; }
-      logger.info('pr', '开始查询 PR', { label: query.label, branches: branches.length, authenticated: !!session, fresh });
-      const queried = [...new Map(branches.map(({ repo }) => [repo.root, repo])).values()];
-      const results = await busy('superCat.loadingPulls', ['superCat.pullRequests'], () =>
-        cancellable('superCat.loadingPulls', async signal => {
-          const querySignal = AbortSignal.any([signal, queryController.signal]);
-          try {
-            const issues = new Map<string, Map<string, Node>>();
-            const addIssue = (repo: Repository, message: string) => {
-              const id = `pr-issue:${repo.root}:${message}`;
-              const forRepo = issues.get(repo.root) ?? new Map<string, Node>();
-              forRepo.set(id, notice(id, message));
-              issues.set(repo.root, forRepo);
-              logger.warn('pr', 'PR 查询问题', { repo: repo.name, message });
-            };
-            for (const branch of branches) { if (branch.issue) { addIssue(branch.repo, branch.issue); } }
-            const found: { pr: PullRequest; repo: string; branch: string }[] = [];
-            const build = () => {
-              let total = 0;
-              let cacheHits = 0;
-              const nextPullRequests = new Map<string, PullRequest>();
-              const groups = queried.flatMap(repo => {
-                const id = `pulls:${repo.root}`;
-                const pulls = mergePulls(found.filter(entry => entry.repo === repo.root)).map(entry => {
-                  const node = pullNode(entry, repo.root);
-                  const cached = workflowService.cache.get(node.id);
-                  if (cached && isWorkflowCacheFresh(cached) && cacheMatchesPull(cached, entry.pr)) {
-                    cacheHits++;
-                    cached.pr = entry.pr;
-                    if (cached.runs.length) {
-                      restoreCachedWorkflows(pullsTree, node, cached);
-                    } else {
-                      node.runsLoaded = true;
-                      node.children = [notice(`${node.id}:none`, 'No workflow runs')];
-                    }
-                  }
-                  nextPullRequests.set(node.id, entry.pr);
-                  return node;
-                });
-                total += pulls.length;
-                const children = [...pulls, ...(issues.get(repo.root)?.values() ?? [])];
-                return children.length ? [{ ...repositoryNode(repo, id, children, plural(pulls.length, 'pull request')), expanded: true }] : [];
-              });
-              return { groups, total, pullRequests: nextPullRequests, cacheHits };
-            };
-            let publishedKey = '';
-            const publishProgress = () => {
-              if (!isCurrent() || querySignal.aborted || disposed) { return; }
-              const partial = build();
-              const key = `${partial.total}:${[...issues.values()].reduce((count, entries) => count + entries.size, 0)}`;
-              if (key === publishedKey || !partial.groups.length) { return; }
-              publishedKey = key;
-              pullRequestsByNode.clear();
-              for (const [id, pr] of partial.pullRequests) { pullRequestsByNode.set(id, pr); }
-              pullsMessage = '';
-              pullsTree.seedDefaultExpansion(partial.groups.map(group => group.id), true);
-              pullsTree.setRoots(partial.groups);
-              syncPullsToggleContext();
-              syncPullsWebview();
-            };
-            if (session) {
-              // 可用性检查刚刚取回的 PR 只复用一次；显式刷新丢弃预取并直接查询最新结果，同时刷新工作流名称。
-              if (fresh) { githubCache.prefetchedPulls?.clear(); githubCache.workflowNames?.clear(); }
+      logger.info('pr', '开始查询 PR', { branches: branches.length, authenticated: !!session, fresh });
+      if (session) {
+        // 可用性检查刚刚取回的 PR 只复用一次；显式刷新丢弃预取并直接查询最新结果，同时刷新工作流名称。
+        if (fresh) { githubCache.prefetchedPulls?.clear(); githubCache.workflowNames?.clear(); }
+        const results = await busy('superCat.loadingPulls', ['superCat.pullRequests'], () =>
+          cancellable('superCat.loadingPulls', async signal => {
+            const querySignal = AbortSignal.any([signal, queryController.signal]);
+            try {
               const client = new GithubClient(session.accessToken, querySignal, logger, githubCache, fresh ? 'default' : 'consume');
-              await mapLimited(branches, 4, async ({ repo, branch, source }) => {
-                if (!source) { return; }
-                querySignal.throwIfAborted();
-                try {
-                  const result = await queryOpenPulls(client, source, querySignal, false);
-                  for (const pr of result.pulls) { found.push({ pr, repo: repo.root, branch }); }
-                  for (const issue of result.issues) { addIssue(repo, issue); }
-                } catch (error) {
+              await mapLimited(branches, 4, async ({ repo, branch, source, issue }) => {
+                const key = branchResultKey(repo.root, branch);
+                const previous = branchResults.get(key);
+                if (issue) {
+                  branchResults.set(key, { prs: [], issue });
+                  logger.warn('pr', 'PR 查询问题', { repo: repo.name, branch, message: issue });
+                } else if (source) {
                   querySignal.throwIfAborted();
-                  addIssue(repo, describe(error));
+                  try {
+                    const result = await queryOpenPulls(client, source, querySignal, false);
+                    const message = result.issues.join(' | ');
+                    branchResults.set(key, message
+                      ? { prs: result.pulls.length ? result.pulls : previous?.prs ?? [], issue: message }
+                      : { prs: result.pulls });
+                    if (message) { logger.warn('pr', 'PR 查询问题', { repo: repo.name, branch, message }); }
+                  } catch (error) {
+                    querySignal.throwIfAborted();
+                    const message = describe(error);
+                    branchResults.set(key, { prs: previous?.prs ?? [], issue: message });
+                    logger.warn('pr', 'PR 查询问题', { repo: repo.name, branch, message });
+                  }
                 }
-                publishProgress();
+                if (isCurrent() && !querySignal.aborted && !disposed) { applyPullSnapshot(true); }
               });
+              if (!isCurrent()) { return undefined; }
+              const availability = branches.flatMap(({ repo, branch, source, issue }) => source && !issue
+                ? [[availabilityKey({ root: repo.root, branch }), (branchResults.get(branchResultKey(repo.root, branch))?.prs.length ?? 0) > 0] as const] : []);
+              return { availability };
+            } catch (error) {
+              if (queryController.signal.aborted && !signal.aborted) { return undefined; }
+              throw error;
             }
-            if (!isCurrent()) { return undefined; }
-            const final = build();
-            const availability = branches.flatMap(({ repo, branch, source, issue }) => source && !issue
-              ? [[availabilityKey({ root: repo.root, branch }), found.some(entry => entry.repo === repo.root && entry.branch === branch)] as const] : []);
-            return { ...final, availability };
-          } catch (error) {
-            if (queryController.signal.aborted && !signal.aborted) { return undefined; }
-            throw error;
-          }
-        }));
-      if (!isCurrent()) { return; }
-      if (!results) { logger.info('pr', 'PR 查询已停止', { label: query.label }); return; }
-      logger.info('pr', 'PR 查询完成', { label: query.label, branches: branches.length, repositories: results.groups.length, total: results.total, workflowCacheHits: results.cacheHits });
-      for (const [key, available] of results.availability) { pullAvailabilityService.set(key, available); }
-      pullRequestsByNode.clear();
-      for (const [id, pr] of results.pullRequests) { pullRequestsByNode.set(id, pr); }
-      for (const [id, cached] of [...workflowService.cache]) {
-        const currentPr = results.pullRequests.get(id);
-        if (!currentPr || !isWorkflowCacheFresh(cached) || !cacheMatchesPull(cached, currentPr)) {
-          workflowService.cache.delete(id);
-        }
+          }));
+        if (!isCurrent()) { return; }
+        if (!results) { logger.info('pr', 'PR 查询已停止'); return; }
+        for (const [key, available] of results.availability) { pullAvailabilityService.set(key, available); }
+      } else if (branchResults.size === 0) {
+        for (const item of branches) { branchResults.set(branchResultKey(item.repo.root, item.branch), { prs: [] }); }
       }
-      pullsMessage = results.groups.length ? '' : 'No pull requests found.';
-      pullsTree.seedDefaultExpansion(results.groups.map(group => group.id), true);
-      pullsTree.setRoots(results.groups);
-      syncPullsToggleContext();
-      syncPullsWebview();
+      const snapshot = applyPullSnapshot();
+      logger.info('pr', 'PR 查询完成', { branches: branches.length, repositories: snapshot.groups.length, total: snapshot.total, workflowCacheHits: snapshot.cacheHits });
     } finally {
       if (activePullQuery === queryController) { activePullQuery = undefined; }
     }
+  }
+
+  function clearPullRequests(): void {
+    pullQueryGeneration++;
+    activePullQuery?.abort();
+    activePullQuery = undefined;
+    pullScopes = [];
+    branchResults.clear();
+    pullRequestsByNode.clear();
+    workflowService.cache.clear();
+    workflowService.abortPolling();
+    pullsTree.setRoots([]);
+    pullsMessage = PULLS_PROMPT;
+    setContext('superCat.hasPullRequests', false);
+    syncPullsToggleContext();
+    syncPullsWebview();
+  }
+
+  async function refreshPullRequests(): Promise<void> {
+    if (!pullScopes.length) { return; }
+    await refreshChanged(undefined, false);
+    if (!pullScopes.length) { return; }
+    await runPulls(true);
   }
 
   function syncPullsToggleContext() {
@@ -1097,7 +1214,7 @@ export function activate(context: vscode.ExtensionContext) {
     queueMicrotask(() => {
       pullsSyncPending = false;
       if (disposed) { return; }
-      pullsProvider.setState(createPullRequestsState(pullsTree, pullsMessage));
+      pullsProvider.setState(createPullRequestsState(pullsTree, pullsMessage, workflowService.loadingIds));
     });
   }
 
@@ -1167,9 +1284,29 @@ export function activate(context: vscode.ExtensionContext) {
         if (node && isPullNode(node)) { await togglePullGroups(node, message.expand); }
         break;
       }
+      case 'refreshPull': {
+        const node = pullsTree.find(message.id);
+        if (!node || !isPullNode(node)) { return; }
+        const pr = pullRequestsByNode.get(node.id);
+        if (pr) { await workflowService.refreshPull(node, pr); }
+        break;
+      }
+      case 'refreshWorkflow': {
+        const node = pullsTree.find(message.id);
+        if (node?.context?.startsWith('catWorkflow')) { await workflowService.refreshWorkflow(node); }
+        break;
+      }
       case 'openLink': {
         const node = pullsTree.find(message.id);
         if (node?.url?.startsWith('https://github.com/')) {
+          await vscode.commands.executeCommand('superCat.openLink', node);
+        }
+        break;
+      }
+      case 'menuAction': {
+        if (message.command !== 'openLink') { return; }
+        const node = pullsTree.find(message.id);
+        if (node && isPullNode(node) && node.url?.startsWith('https://github.com/')) {
           await vscode.commands.executeCommand('superCat.openLink', node);
         }
         break;
@@ -1223,7 +1360,7 @@ export function activate(context: vscode.ExtensionContext) {
   function selectNode(id?: string): void {
     selectedId = id;
     const node = id ? branchesTree.find(id) : undefined;
-    if (node) { void pullAvailabilityService.prepare(node).catch(report); }
+    if (node && !isDefaultBranchNode(node)) { void pullAvailabilityService.prepare(node).catch(report); }
     syncBranchesWebview();
   }
 
@@ -1231,7 +1368,10 @@ export function activate(context: vscode.ExtensionContext) {
     const capabilities = capabilitiesFor(node);
     const commit = node.context?.includes(':committed') ? commitMenuCapabilities(node) : undefined;
     return buildBranchMenu(node, {
+      isDefaultBranch: capabilities.isDefaultBranch,
       canShowPullRequests: capabilities.canShowPullRequests,
+      canOpenRemoteWorkflow: capabilities.canOpenRemoteWorkflow,
+      canFetchAll: capabilities.canFetchAll,
       canMerge: capabilities.canMerge,
       canAddBranchRepos: capabilities.canAddBranchRepos,
       canDeleteRepositoryBranch: capabilities.canDeleteRepositoryBranch,
@@ -1324,7 +1464,7 @@ export function activate(context: vscode.ExtensionContext) {
         break;
       }
       case 'menuAction': {
-        const allowed = new Set(['showPullRequests', 'showRepoPullRequest', 'addBranchRepos', 'deleteBranchEverywhere',
+        const allowed = new Set(['showPullRequests', 'showRepoPullRequest', 'viewRemoteWorkflow', 'fetchAllFromRemote', 'addBranchRepos', 'deleteBranchEverywhere',
           'copyBranchName', 'copyCommitMessage', 'git.merge', 'git.deleteBranch', 'commitAll', 'revertAll', 'git.cherryPick', 'resetSoft', 'resetHard']);
         if (!allowed.has(message.command)) { return; }
         const node = branchesTree.find(message.id);
@@ -1381,6 +1521,26 @@ export function activate(context: vscode.ExtensionContext) {
         logger.info('config', '默认分支配置已更新', { previous, current: defaultBranch });
         publishAll();
       }
+      if (event.affectsConfiguration('superCat.commitCount')) {
+        const previous = commitCount;
+        commitCount = boundedCount(readConfig().get<number>('commitCount', 5), 5, 100);
+        logger.info('config', '提交数量配置已更新', { previous, current: commitCount });
+        publishAll();
+      }
+      if (event.affectsConfiguration('superCat.runCount')) {
+        const previous = runCount;
+        runCount = boundedCount(readConfig().get<number>('runCount', 3), 3, 50);
+        logger.info('config', '工作流运行数量配置已更新', { previous, current: runCount });
+        for (const [id, entry] of workflowService.cache) {
+          const node = pullsTree.find(id);
+          if (node) { updateWorkflowRunsPreservingState(pullsTree, node, entry.runs, runCount); }
+        }
+        syncPullsToggleContext();
+        syncPullsWebview();
+      }
+      if (event.affectsConfiguration('superCat.expandBranchesOnStartup')) {
+        expandBranchesOnStartup = readConfig().get<boolean>('expandBranchesOnStartup', true);
+      }
       if (event.affectsConfiguration('workbench.iconTheme')) {
         const iconStartedAt = Date.now();
         fileIcons.load();
@@ -1411,10 +1571,16 @@ export function activate(context: vscode.ExtensionContext) {
       pullHost.syncRepos();
       conflictHost.sync();
     }),
-    command('refreshPullRequests', async () => {
-      if (!lastPulls) { return; }
-      await refreshChanged(undefined, false);
-      await runPulls(lastPulls, true);
+    command('refreshPullRequests', refreshPullRequests),
+    command('clearPullRequests', async () => { clearPullRequests(); }),
+    command('viewRemoteWorkflow', async (node: Node) => {
+      const scope = node.scopes?.[0];
+      const repo = scope && repos.get(scope.root);
+      if (!repo) { throw new Error('This repository is no longer available. Refresh the view.'); }
+      const github = githubRemoteOf(repo);
+      if (!github) { throw new Error(`${repo.name} has no github.com remote.`); }
+      const url = `https://github.com/${github.owner}/${github.repo}/actions`;
+      if (!await vscode.env.openExternal(vscode.Uri.parse(url))) { throw new Error('VS Code could not open the GitHub Actions page.'); }
     }),
     command('expandBranches', async () => {
       branchesTree.expandRoots();
@@ -1457,6 +1623,8 @@ export function activate(context: vscode.ExtensionContext) {
       // 写操作后的目标刷新同时核对工作树：仅修改文件而不改索引的操作也必须立即显示为未提交修改。
       refresh: root => busy('superCat.refreshing', ['superCat.branches'], () => root ? refreshChanged([root], true) : refreshChanged()).catch(report),
       track: run => busy('superCat.refreshing', ['superCat.branches'], () => cancellable('superCat.refreshing', run)),
+      notifySuccess: (root, branch) => markRepoResult(root, 'success', branch),
+      notifyFailure: (root, branch) => markRepoResult(root, 'failure', branch),
       showConflicts: root => conflictHost.open(root),
       command: <Args extends unknown[]>(name: string, run: (...args: Args) => Promise<unknown>) => command(name, run)
     }),
@@ -1498,6 +1666,8 @@ export function activate(context: vscode.ExtensionContext) {
       clearInterval(runPoll);
       clearTimeout(nextRefresh);
       clearTimeout(nextDirty);
+      for (const entry of recentResults.values()) { clearTimeout(entry.timer); }
+      recentResults.clear();
       activePullQuery?.abort();
       active.forEach(item => item.abort());
       workflowService.abortPolling();
@@ -1508,7 +1678,7 @@ export function activate(context: vscode.ExtensionContext) {
   );
   async function applyInitialViewLayout(): Promise<void> {
     try {
-      // Pull Requests 视图保持在容器中可见，但启动时折叠其仓库行。
+      // Pull Requests 视图保持在容器中可见，启动时强制折叠其仓库行。
       pullsTree.collapseAll();
       syncPullsToggleContext();
       syncPullsWebview();

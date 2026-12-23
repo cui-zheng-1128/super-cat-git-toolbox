@@ -135,12 +135,20 @@ exports.run = async function run() {
   }
   for (const id of ['superCat.fetch', 'superCat.toggleBranches', 'superCat.openTimeline', 'superCat.timeline.focus',
     'superCat.compare', 'superCat.refreshComparison', 'superCat.expandComparison', 'superCat.expandRepositories',
-    'superCat.git.checkoutNew', 'superCat.git.status', 'superCat.stopComparison']) {
+    'superCat.git.checkoutNew', 'superCat.git.status', 'superCat.stopComparison', 'superCat.conflictCompareFile']) {
     assert.ok(!commands.includes(id), id);
   }
   const manifest = extension.packageJSON;
-  assert.ok(!JSON.stringify(manifest).includes('superCat.timeline'));
-  assert.ok(!JSON.stringify(manifest).includes('superCat.fetch'));
+  const hasManifestString = (value, target) => {
+    if (typeof value === 'string') { return value === target; }
+    if (Array.isArray(value)) { return value.some(item => hasManifestString(item, target)); }
+    if (value && typeof value === 'object') { return Object.values(value).some(item => hasManifestString(item, target)); }
+    return false;
+  };
+  for (const id of ['superCat.timeline', 'superCat.fetch']) {
+    assert.ok(!hasManifestString(manifest, id), `${id} must not appear in the extension manifest.`);
+  }
+  assert.ok(hasManifestString(manifest, 'superCat.fetchAllFromRemote'), 'The Fetch All from Remote command stays registered in the manifest.');
   const titleMenus = manifest.contributes.menus['view/title'];
   assert.deepEqual(titleMenus.filter(entry => entry.when.includes('superCat.branches') && entry.group.startsWith('navigation'))
     .map(entry => entry.command), ['superCat.expandBranches', 'superCat.collapseBranches', 'superCat.showConflicts', 'superCat.createBranches', 'superCat.pullRemoteBranch', 'superCat.refresh', 'superCat.stopRefresh']);
@@ -162,8 +170,11 @@ exports.run = async function run() {
     'view == superCat.pullRequests && superCat.hasPullRequests && !superCat.pullsExpanded');
   assert.equal(titleMenus.find(entry => entry.command === 'superCat.collapsePullRequests').when,
     'view == superCat.pullRequests && superCat.hasPullRequests && superCat.pullsExpanded');
-  assert.equal(titleMenus.find(entry => entry.command === 'superCat.expandPullRequests').group, 'navigation@1');
-  assert.equal(titleMenus.find(entry => entry.command === 'superCat.collapsePullRequests').group, 'navigation@1');
+  assert.equal(titleMenus.find(entry => entry.command === 'superCat.clearPullRequests').group, 'navigation@1');
+  assert.equal(titleMenus.find(entry => entry.command === 'superCat.expandPullRequests').group, 'navigation@2');
+  assert.equal(titleMenus.find(entry => entry.command === 'superCat.collapsePullRequests').group, 'navigation@2');
+  assert.equal(titleMenus.find(entry => entry.command === 'superCat.refreshPullRequests').group, 'navigation@3');
+  assert.equal(manifest.contributes.configuration.properties['superCat.conflictDiffLayout'], undefined, 'Conflict diff layout is chosen in the conflict page, not in settings.');
   const branchCss = await readFile(join(__dirname, '..', 'media', 'branches.css'), 'utf8');
   const commonCss = await readFile(join(__dirname, '..', 'media', 'webview-common.css'), 'utf8');
   assert.ok(branchCss.includes('--timeline-blue'));
@@ -172,6 +183,8 @@ exports.run = async function run() {
   assert.ok(branchCss.includes('--file-icon-font-size'));
   assert.ok(branchCss.includes('.branch-row.has-current .branch-icon'));
   assert.ok(commonCss.includes('.menu-item.danger'));
+  assert.ok(commonCss.includes('white-space: nowrap;'), 'Context menu items stay on one line.');
+  assert.ok(commonCss.includes('max-width: none;'), 'Context menus are not capped by the available panel width.');
   assert.ok(!branchCss.includes('.pull-dialog'));
   assert.ok(branchCss.includes('.file-row.tone-added'));
   assert.ok(branchCss.includes('.file-row.tone-modified'));
@@ -446,7 +459,7 @@ exports.run = async function run() {
   const mainMenu = await waitFor(() => posted.slice().reverse().find(message => message.type === 'contextMenu' && message.nodeId === 'branch:main'),
     'Branch context menu was not sent.');
   assert.deepEqual(mainMenu.items.map(item => [item.label, item.enabled]), [
-    ['View Pull Requests', false], ['Copy Branch Name', true], ['Add to Repositories…', false], ['Delete Branch Everywhere…', false]
+    ['Fetch All from Remote', true], ['Copy Branch Name', true], ['Add to Repositories…', false], ['Delete Branch Everywhere…', false]
   ]);
   assert.equal(mainMenu.items[0].separatorAfter, true);
   assert.equal(mainMenu.items[1].separatorAfter, true);
@@ -457,7 +470,7 @@ exports.run = async function run() {
   const mainRepoMenu = await waitFor(() => posted.slice().reverse().find(message => message.type === 'contextMenu' && message.nodeId === mainRepoId),
     'Default branch repository context menu was not sent.');
   assert.deepEqual(mainRepoMenu.items.map(item => [item.label, item.enabled]), [
-    ['View Pull Request', false], ['Delete Branch Here…', true]
+    ['View Remote Workflow', false], ['Delete Branch Here…', true]
   ]);
   assert.equal(mainRepoMenu.items[0].separatorAfter, true);
   assert.equal(mainRepoMenu.items[1].danger, true);
