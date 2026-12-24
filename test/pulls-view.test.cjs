@@ -256,6 +256,29 @@ test('should offer per-PR and per-workflow refresh buttons with in-flight feedba
   assert.ok(!plainHtml.includes('data-action="togglePullGroups"'), 'PR rows without loaded workflows hide the expand/collapse button.');
 });
 
+test('should hide PR and workflow action buttons while their rows are collapsed', () => {
+  const page = createPullsPage();
+  const state = demoPullsState();
+  state.rows[1].expanded = false;
+  state.rows[1].refreshing = true;
+  state.rows[2].expanded = false;
+  state.rows[2].refreshing = true;
+  page.send({ type: 'state', state });
+
+  const html = page.html();
+  const prStart = html.indexOf('data-node-id="pr:1"');
+  const pr = html.slice(html.lastIndexOf('<div class="row pr-row', prStart), html.indexOf('data-node-id="pr:1:wf:10"'));
+  assert.ok(!pr.includes('row-actions'), 'Collapsed PR rows do not render an action container.');
+  assert.ok(!pr.includes('data-action="togglePullGroups"') && !pr.includes('data-action="refreshPull"'));
+  assert.ok(!pr.includes('row-refreshing'), 'Collapsed PR rows do not show refresh progress.');
+
+  const workflowStart = html.indexOf('data-node-id="pr:1:wf:10"');
+  const workflow = html.slice(html.lastIndexOf('<div class="row workflow-row', workflowStart), html.indexOf('data-node-id="pr:1:wf:10:run:3"'));
+  assert.ok(!workflow.includes('row-actions'), 'Collapsed workflow rows do not render an action container.');
+  assert.ok(!workflow.includes('data-action="refreshWorkflow"'));
+  assert.ok(!workflow.includes('row-refreshing'), 'Collapsed workflow rows do not show refresh progress.');
+});
+
 test('should use a darker tone for draft PR rows than open PR rows', () => {
   const page = createPullsPage();
   const state = demoPullsState();

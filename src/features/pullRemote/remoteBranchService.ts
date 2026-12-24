@@ -10,7 +10,9 @@ const REMOTE_PROBE_TIMEOUT_MS = 15_000;
 const REMOTE_FETCH_METADATA_TIMEOUT_MS = 120_000;
 const REMOTE_BRANCH_CACHE_TTL = 30_000;
 
-export type RemoteBranchPageOptions = { query?: string; page?: number; pageSize?: number; refresh?: boolean };
+export type RemoteBranchPartial = (page: RemoteBranchPage) => void;
+
+export type RemoteBranchPageOptions = { query?: string; page?: number; pageSize?: number; refresh?: boolean; onPartial?: RemoteBranchPartial };
 
 export type RemoteBranchPage = {
   branches: { remote: string; name: string; oid: string; updatedAt?: number; local: boolean }[];
@@ -21,6 +23,21 @@ export type RemoteBranchPage = {
   hasMore: boolean;
   query: string;
 };
+
+type RemoteBranchCacheEntry = { at: number; branches: RemoteHead[]; errors: string[] };
+type RemoteListingTask = {
+  promise: Promise<{ branches: RemoteHead[]; errors: string[] } | undefined>;
+  listeners: Set<(branches: RemoteHead[], errors: string[]) => void>;
+};
+
+function remoteHeadKey(remote: string, name: string): string {
+  return `${remote}\0${name}`;
+}
+
+function sortRemoteHeads(branches: RemoteHead[]): RemoteHead[] {
+  return branches.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+    || a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || a.remote.localeCompare(b.remote));
+}
 
 export type RemoteBranchServicePorts = {
   logger: Logger;
@@ -66,9 +83,9 @@ export function probeRemoteHeads(root: string, remote: string, signal: AbortSign
 
 // 远程分支查询、缓存和拉取用例；页面只负责把进度转发给 Webview。
 export class RemoteBranchService {
-  private readonly remoteBranchCache = new Map<string, { at: number; branches: RemoteHead[]; errors: string[] }>();
+  private readonly remoteBranchCache = new Map<string, RemoteBranchCacheEntry>();
   private readonly remoteListTokens = new Map<string, number>();
-  private readonly remoteListingTasks = new Map<string, Promise<{ branches: RemoteHead[]; errors: string[] } | undefined>>();
+  private readonly remoteListingTasks = new Map<string, RemoteListingTask>();
   private readonly metadataFetchQueues = new Map<string, Promise<void>>();
 
   constructor(private readonly ports: RemoteBranchServicePorts) {}
@@ -86,7 +103,10 @@ export class RemoteBranchService {
     finally { if (this.metadataFetchQueues.get(root) === settled) { this.metadataFetchQueues.delete(root); } }
   }
 
-  private async collectRemoteHeads(root: string, current: Repository, signal: AbortSignal): Promise<{ branches: RemoteHead[]; errors: string[] }> {
+  private async collectRemoteHeads(
+    root: string, current: Repository, signal: AbortSignal, cached: readonly RemoteHead[] | undefined,
+    onPartial?: (branches: RemoteHead[], errors: string[]) => void
+  ): Promise<{ branches: RemoteHead[]; errors: string[] }> {
     const errors: string[] = [];
     if (!current.remotes.length) { return { branches: [], errors }; }
     const span = this.ports.logger.begin('remote-branches', '读取远程分支列表', { repo: current.name, remotes: current.remotes.map(remote => remote.name).join(',') }, 'debug');
@@ -98,12 +118,12 @@ export class RemoteBranchService {
       );
       const listings = await Promise.all(current.remotes.map(async ({ name: remote }) => {
         try {
-          return { remote, heads: await probeRemoteHeads(root, remote, signal) };
+          return { remote, heads: await probeRemoteHeads(root, remote, signal), failed: false };
         } catch (error) {
           if (signal.aborted) { throw error; }
           this.ports.logger.warn('remote-branches', '读取远程引用失败', { repo: current.name, remote, error: describe(error) });
           errors.push(`${remote}: ${describe(error)}`);
-          return { remote, heads: [] as RemoteHead[] };
+          return { remote, heads: [] as RemoteHead[], failed: true };
         }
       }));
       if (signal.aborted) { throw signal.reason; }
@@ -114,19 +134,46 @@ export class RemoteBranchService {
         dates = new Map();
         errors.push(`Commit dates unavailable: ${describe(dateResult.error)}`);
       }
-      const missing = listings.map(listing => ({
-        remote: listing.remote,
-        branches: [...new Set(listing.heads.filter(head => !dates.has(head.oid)).map(head => head.name))]
-      })).filter(entry => entry.branches.length);
-      if (missing.length) {
-        const missingCount = missing.reduce((count, entry) => count + entry.branches.length, 0);
-        this.ports.logger.info('remote-branches', '本地缺少部分远程分支提交信息，按需抓取元数据', { repo: current.name, remotes: missing.map(entry => entry.remote).join(','), branches: missingCount });
+      // 增量合并：仍存在且引用未变的分支沿用缓存里的提交时间，探测失败的远程保留缓存分支，只为新出现或引用变化的分支抓取元数据。
+      const cachedByKey = new Map((cached ?? []).map(branch => [remoteHeadKey(branch.remote, branch.name), branch]));
+      const heads = new Map<string, RemoteHead>();
+      for (const listing of listings) {
+        for (const head of listing.heads) { heads.set(remoteHeadKey(head.remote, head.name), head); }
+        if (listing.failed) {
+          for (const branch of cached ?? []) {
+            if (branch.remote === listing.remote) { heads.set(remoteHeadKey(branch.remote, branch.name), branch); }
+          }
+        }
+      }
+      const pending: RemoteHead[] = [];
+      const missing = new Map<string, string[]>();
+      for (const [key, head] of heads) {
+        const previous = cachedByKey.get(key);
+        const cachedDate = previous && previous.oid === head.oid && previous.updatedAt !== undefined && previous.updatedAt > 0
+          ? previous.updatedAt : undefined;
+        const date = cachedDate ?? dates.get(head.oid);
+        if (date === undefined) {
+          const names = missing.get(head.remote) ?? [];
+          names.push(head.name);
+          missing.set(head.remote, names);
+        }
+        pending.push({ remote: head.remote, name: head.name, oid: head.oid, updatedAt: date });
+      }
+      // 远程引用列表先于提交元数据就绪，先推送带已知时间的结果，避免页面在抓取元数据期间一直空白。
+      if (missing.size && onPartial) {
+        sortRemoteHeads(pending);
+        try { onPartial(pending.map(branch => ({ ...branch })), [...errors]); }
+        catch (error) { this.ports.logger.warn('remote-branches', '发送远程分支中间结果失败', { repo: current.name, error: describe(error) }); }
+      }
+      if (missing.size) {
+        const missingCount = [...missing.values()].reduce((count, names) => count + names.length, 0);
+        this.ports.logger.info('remote-branches', '本地缺少部分远程分支提交信息，按需抓取元数据', { repo: current.name, remotes: [...missing.keys()].join(','), branches: missingCount });
         // 逐个远程分批抓取缺少的引用，避免多个 git fetch 争用引用锁，也避免下载本地已有对象。
-        for (const { remote, branches } of missing) {
-          for (let index = 0; index < branches.length; index += 100) {
+        for (const [remote, names] of missing) {
+          for (let index = 0; index < names.length; index += 100) {
             if (signal.aborted) { throw signal.reason; }
             try {
-              await this.fetchRemoteMetadata(root, remote, branches.slice(index, index + 100), signal);
+              await this.fetchRemoteMetadata(root, remote, names.slice(index, index + 100), signal);
             } catch (error) {
               if (signal.aborted) { throw error; }
               this.ports.logger.warn('remote-branches', '抓取远程分支元数据失败', { repo: current.name, remote, error: describe(error) });
@@ -140,13 +187,11 @@ export class RemoteBranchService {
           if (signal.aborted) { throw error; }
           errors.push(`Commit dates unavailable after fetch: ${describe(error)}`);
         }
+        for (const branch of pending) {
+          if (branch.updatedAt === undefined) { branch.updatedAt = dates.get(branch.oid) ?? 0; }
+        }
       }
-      const branches: RemoteHead[] = [];
-      for (const listing of listings) {
-        for (const head of listing.heads) { branches.push({ ...head, updatedAt: dates.get(head.oid) ?? 0 }); }
-      }
-      branches.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
-        || a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || a.remote.localeCompare(b.remote));
+      const branches = sortRemoteHeads(pending).map(branch => ({ ...branch, updatedAt: branch.updatedAt ?? 0 }));
       span.end({ branches: branches.length, errors: errors.length });
       return { branches, errors };
     } catch (error) {
@@ -159,6 +204,7 @@ export class RemoteBranchService {
     const query = typeof options?.query === 'string' ? options.query.trim() : '';
     const page = Number.isInteger(options?.page) ? Math.max(1, options!.page as number) : 1;
     const pageSize = Number.isInteger(options?.pageSize) ? Math.max(1, Math.min(200, options!.pageSize as number)) : 20;
+    const onPartial = options?.onPartial;
     const empty: RemoteBranchPage = { branches: [], errors: [], page, pageSize, total: 0, hasMore: false, query };
     const token = (this.remoteListTokens.get(root) ?? 0) + 1;
     this.remoteListTokens.set(root, token);
@@ -171,19 +217,39 @@ export class RemoteBranchService {
         names => ({ names: new Set(names) }),
         error => ({ error })
       );
-      let entry = this.remoteBranchCache.get(root);
-      if (!entry || options?.refresh || Date.now() - entry.at > REMOTE_BRANCH_CACHE_TTL) {
-        this.ports.logger.info('remote-branches', '缓存未命中，开始读取远程分支', { repo: repoName, refresh: !!options?.refresh, cached: !!entry });
+      let entry: RemoteBranchCacheEntry | undefined = this.remoteBranchCache.get(root);
+      const stale = !entry || options?.refresh === true || Date.now() - entry.at > REMOTE_BRANCH_CACHE_TTL;
+      const emitPartial = onPartial ? (branches: readonly RemoteHead[], errors: readonly string[]) => {
+        void localTask.then(local => {
+          if (!local.names || superseded()) { return; }
+          this.deliverPartial(onPartial, this.toPage(branches, local.names, errors, query, page, pageSize));
+        });
+      } : undefined;
+      if (stale) {
+        this.ports.logger.info('remote-branches', entry ? '同步远程分支增量' : '缓存未命中，开始读取远程分支', { repo: repoName, refresh: !!options?.refresh, cached: !!entry });
+        // 已有缓存时先把上次结果交给页面显示，等待远程探测期间无需让列表空白。
+        if (emitPartial && entry) { emitPartial(entry.branches, entry.errors); }
         // 同一仓库并发到达的搜索、翻页共享同一次远程列表读取，避免重复 ls-remote 与抓取。
         let task = this.remoteListingTasks.get(root);
         if (!task) {
-          task = (async () => {
+          const listeners = new Set<(branches: RemoteHead[], errors: string[]) => void>();
+          const cachedBranches = entry?.branches;
+          const listing = (async () => {
             const current = this.ports.repositories().find(repo => sameFsPath(repo.root, root)) ?? await snapshot(root);
-            return await this.ports.track(signal => this.collectRemoteHeads(root, current, signal));
-          })().finally(() => { if (this.remoteListingTasks.get(root) === task) { this.remoteListingTasks.delete(root); } });
+            return await this.ports.track(signal => this.collectRemoteHeads(root, current, signal, cachedBranches, (branches, errors) => {
+              for (const listener of [...listeners]) { listener(branches, errors); }
+            }));
+          })();
+          task = {
+            promise: listing.finally(() => { if (this.remoteListingTasks.get(root) === task) { this.remoteListingTasks.delete(root); } }),
+            listeners
+          };
           this.remoteListingTasks.set(root, task);
         }
-        const loaded = await task;
+        if (emitPartial) { task.listeners.add(emitPartial); }
+        let loaded: { branches: RemoteHead[]; errors: string[] } | undefined;
+        try { loaded = await task.promise; }
+        finally { if (emitPartial) { task.listeners.delete(emitPartial); } }
         if (superseded()) {
           this.ports.logger.debug('remote-branches', '远程分支读取完成但请求已过期，不写入缓存', { repo: repoName, query, page });
           listSpan.end({ superseded: true });
@@ -191,6 +257,14 @@ export class RemoteBranchService {
         }
         if (!loaded) {
           this.ports.logger.info('remote-branches', '读取远程分支已停止', { repo: repoName });
+          if (entry) {
+            // 增量同步被停止时保留上一次成功加载的分支列表。
+            const localResult = await localTask;
+            if (!superseded() && localResult.names) {
+              listSpan.end({ stopped: true });
+              return this.toPage(entry.branches, localResult.names, ['Stopped.', ...entry.errors], query, page, pageSize);
+            }
+          }
           listSpan.end({ stopped: true });
           return { branches: [], errors: ['Stopped.'], page, pageSize, total: 0, hasMore: false, query };
         }
@@ -205,22 +279,33 @@ export class RemoteBranchService {
         listSpan.end({ superseded: true });
         return empty;
       }
-      const needle = query.toLowerCase();
-      const filtered = entry.branches.filter(branch => !needle || branch.name.toLowerCase().includes(needle));
-      const total = filtered.length;
-      const start = (page - 1) * pageSize;
-      const pageItems = filtered.slice(start, start + pageSize).map(branch => ({
-        remote: branch.remote, name: branch.name, oid: branch.oid, updatedAt: branch.updatedAt, local: localNames.has(branch.name)
-      }));
-      listSpan.end({ total, returned: pageItems.length, errors: entry.errors.length });
-      return {
-        branches: pageItems, errors: entry.errors, page, pageSize, total,
-        hasMore: start + pageItems.length < total, query
-      };
+      if (!entry) {
+        listSpan.end({ total: 0, returned: 0, errors: 0 });
+        return empty;
+      }
+      const result = this.toPage(entry.branches, localNames, entry.errors, query, page, pageSize);
+      listSpan.end({ total: result.total, returned: result.branches.length, errors: result.errors.length });
+      return result;
     } catch (error) {
       listSpan.fail(error, { repo: repoName, query, page });
       throw error;
     }
+  }
+
+  private deliverPartial(onPartial: RemoteBranchPartial, page: RemoteBranchPage): void {
+    try { onPartial(page); }
+    catch (error) { this.ports.logger.warn('remote-branches', '发送远程分支中间结果失败', { error: describe(error) }); }
+  }
+
+  private toPage(branches: readonly RemoteHead[], localNames: ReadonlySet<string>, errors: readonly string[], query: string, page: number, pageSize: number): RemoteBranchPage {
+    const needle = query.toLowerCase();
+    const filtered = branches.filter(branch => !needle || branch.name.toLowerCase().includes(needle));
+    const total = filtered.length;
+    const start = (page - 1) * pageSize;
+    const pageItems = filtered.slice(start, start + pageSize).map(branch => ({
+      remote: branch.remote, name: branch.name, oid: branch.oid, updatedAt: branch.updatedAt ?? 0, local: localNames.has(branch.name)
+    }));
+    return { branches: pageItems, errors: [...errors], page, pageSize, total, hasMore: start + pageItems.length < total, query };
   }
 
   async pullTrackingBranch(repo: Repository, remote: string, branch: string): Promise<void> {
@@ -241,7 +326,7 @@ export class RemoteBranchService {
     const current = await snapshot(root);
     try { await this.pullTrackingBranch(current, remote, branch); }
     finally {
-      this.remoteBranchCache.delete(root);
+      // 保留远程列表缓存，后续刷新只需增量同步；本地标记由每次查询实时读取本地分支得出。
       await this.ports.refresh(root);
     }
   }
@@ -251,7 +336,6 @@ export class RemoteBranchService {
     try {
       const current = await snapshot(root);
       await this.pullTrackingBranch(current, remote, branch);
-      this.remoteBranchCache.delete(root);
       this.ports.logger.info('pull-remote', '已拉取远程分支并创建跟踪本地分支', { repo: repoName, remote, branch });
       return { ok: true };
     } catch (error) {

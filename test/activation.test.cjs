@@ -165,11 +165,10 @@ test('should activate, refresh, load timelines lazily and emit timestamped logs'
     assert.deepEqual(state.errors, []);
     assert.deepEqual(initial.branches.map(branch => [branch.name, branch.expanded]), [['topic', true], ['main', true]]);
     assert.ok(initial.branches.every(branch => branch.repos.length > 0 && branch.repos.every(repo => !repo.expanded)));
-    const layoutCommands = await waitFor(() => {
-      const calls = state.hostCommands ?? [];
-      return calls.find(call => call.name === 'superCat.branches.open') ? calls : undefined;
-    }, 'Activation did not prepare the default view layout.');
-    assert.deepEqual(layoutCommands.find(call => call.name === 'superCat.branches.open').args, [{ preserveFocus: true }]);
+    // 激活与重新加载只恢复内部状态，不得主动打开、聚焦或切换扩展视图；界面只能由用户手动打开时加载。
+    const viewRevealCommands = (state.hostCommands ?? []).filter(call => /\.(open|focus)$/.test(call.name) || /^workbench\.view/.test(call.name));
+    assert.deepEqual(viewRevealCommands, [], 'Activation must not open or focus any extension view.');
+    assert.ok(!(state.hostCommands ?? []).some(call => call.name === 'superCat.branches.open'), 'Activation must wait for the user to open Local Branches manually.');
     assert.ok(state.pullsProvider, 'Pull Requests must be registered as a WebviewViewProvider.');
     assert.ok(!(state.hostCommands ?? []).some(call => call.name === 'superCat.pullRequests.removeView'), 'Activation must keep Pull Requests visible instead of hiding it.');
 

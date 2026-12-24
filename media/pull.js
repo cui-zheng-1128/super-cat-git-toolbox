@@ -1,5 +1,5 @@
 (function () {
-  const { esc, post, codicon, loadingState, bannerMarkup, repoErrorMarkup, onHostMessage } = window.SuperCatWebview;
+  const { esc, post, codicon, spinner, loadingState, bannerMarkup, repoErrorMarkup, onHostMessage } = window.SuperCatWebview;
   const root = document.getElementById('app');
   const BRANCH_ICON = codicon('git-branch');
 
@@ -36,11 +36,27 @@
     return count;
   }
 
+  function clearSelectedFor(repoId) {
+    let changed = false;
+    for (const [key, target] of [...state.selected.entries()]) {
+      if (target.repoId === repoId) { state.selected.delete(key); changed = true; }
+    }
+    return changed;
+  }
+
+  function markPulledBranches(repoId, branches) {
+    for (const branch of branches) {
+      const progress = state.progress.get(keyOf(repoId, branch.remote, branch.name));
+      if (progress && progress.status === 'done') { branch.local = true; }
+    }
+    return branches;
+  }
+
   function ensureEntry(repoId) {
     if (!state.cache[repoId]) {
       state.cache[repoId] = {
         branches: [], errors: [], total: 0, page: 0, pageSize: 20, hasMore: false, query: '',
-        loaded: false, loading: false, loadingMore: false, requestSeq: 0, pendingRequestId: 0
+        loaded: false, loading: false, refreshing: false, loadingMore: false, pendingRequestId: 0
       };
     }
     return state.cache[repoId];
@@ -60,16 +76,24 @@
     const entry = ensureEntry(repoId);
     const requestId = nextRequestId(entry);
     if (page === 1) {
-      state.anchorKey = undefined;
-      entry.loading = true;
+      const keepVisible = entry.loaded && entry.query === query && entry.branches.length > 0;
+      if (keepVisible) {
+        // 已加载的分支继续显示，只向宿主同步期间新出现的分支。
+        entry.refreshing = true;
+        entry.loading = false;
+      } else {
+        state.anchorKey = undefined;
+        entry.loading = true;
+        entry.refreshing = false;
+        entry.branches = [];
+        entry.errors = [];
+        entry.total = 0;
+        entry.page = 0;
+        entry.hasMore = false;
+        entry.loaded = false;
+      }
       entry.loadingMore = false;
-      entry.branches = [];
-      entry.errors = [];
-      entry.total = 0;
-      entry.page = 0;
-      entry.hasMore = false;
       entry.query = query;
-      entry.loaded = false;
     } else {
       entry.loadingMore = true;
       entry.errors = [];
@@ -82,6 +106,7 @@
     const entry = ensureEntry(repoId);
     const requestId = nextRequestId(entry);
     entry.loading = true;
+    entry.refreshing = false;
     entry.loadingMore = false;
     entry.branches = [];
     entry.errors = [];
@@ -121,9 +146,9 @@
     let branchHtml = '';
     if (!active) {
       branchHtml = '<div class="empty-state">Select a repository to view its remote branches.</div>';
-    } else if (!entry || (!entry.loaded && !entry.loading)) {
+    } else if (!entry || (!entry.loaded && !entry.loading && !entry.refreshing)) {
       branchHtml = '<div class="empty-state">Select a repository to view its remote branches.</div>';
-    } else if (!entry.loaded || entry.loading) {
+    } else if (!entry.loaded) {
       branchHtml = loadingState('Loading remote branches…');
     } else if (!branches.length) {
       branchHtml = `<div class="empty-state">${queryText ? 'No branches match your search.' : 'No remote branches found.'}</div>`;
@@ -149,7 +174,7 @@
       }).join('');
     }
 
-    const moreHtml = active && entry && entry.loaded && !entry.loading && entry.hasMore
+    const moreHtml = active && entry && entry.loaded && !entry.loading && !entry.refreshing && entry.hasMore
       ? `<div class="branch-more"><button type="button" class="secondary" data-action="load-more" ${state.pulling || entry.loadingMore ? 'disabled' : ''}>${entry.loadingMore ? 'Loading…' : `Load more (${entry.branches.length} of ${entry.total})`}</button></div>`
       : '';
     const countText = active && entry && entry.loaded ? ` · ${entry.total}` : '';
@@ -163,6 +188,9 @@
       ? loadingState('Loading local repositories…')
       : repoHtml || `<div class="empty-state">${state.repoError ? 'Could not load local repositories. Reload to retry.' : 'No Git worktrees found. Reload to rescan.'}</div>`;
     const repoErrorHtml = repoErrorMarkup(state.repoError);
+    const busy = !!(entry && (entry.loading || entry.refreshing));
+    const clearAllDisabled = state.pulling || !state.selected.size;
+    const clearActiveDisabled = state.pulling || !active || !selectedFor(active.id);
 
     root.innerHTML = `
       <div class="page">
@@ -176,13 +204,19 @@
         ${bannerMarkup(state.banner)}
         <main class="layout">
           <aside class="repos-pane">
-            <div class="pane-title">Local repositories <span>${repos.length}</span></div>
+            <div class="pane-title">
+              <span class="pane-heading">Local repositories <span class="pane-count">${repos.length}</span></span>
+              <button type="button" class="link-button pane-clear" data-action="clear-all" title="Clear selections in all repositories" aria-label="Clear selections in all repositories" ${clearAllDisabled ? 'disabled' : ''}>Clear</button>
+            </div>
             ${repoErrorHtml}
             <div class="repo-list">${repoHtmlOrState}</div>
           </aside>
           <section class="branches-pane">
             <div class="branches-header">
-              <div class="pane-title">${active ? `Remote branches · ${esc(active.name)}${countText}` : 'Remote branches'}</div>
+              <div class="pane-title">
+                <span class="pane-heading">${active ? `Remote branches · ${esc(active.name)}${countText}` : 'Remote branches'}</span>
+                <span class="pane-actions">${busy ? `<span class="branch-loading" title="Loading remote branches">${spinner()}</span>` : ''}<button type="button" class="link-button pane-clear" data-action="clear-active" title="Clear selections in this repository" aria-label="Clear selections in this repository" ${clearActiveDisabled ? 'disabled' : ''}>Clear</button></span>
+              </div>
               <input class="search-input pull-search" type="search" spellcheck="false" placeholder="Search branch names" aria-label="Search remote branch names" value="${esc(state.query)}" ${active ? '' : 'disabled'}>
             </div>
             ${errorsHtml}
@@ -192,7 +226,6 @@
         </main>
         <footer class="page-footer">
           <span class="selection-summary">${esc(summary)}</span>
-          ${state.selected.size && !state.pulling ? '<button type="button" class="link-button" data-action="clear-selected">Clear selection</button>' : ''}
           <button type="button" class="pull-button" data-action="pull" ${state.pulling || !state.selected.size ? 'disabled' : ''}>${state.pulling ? 'Pulling…' : 'Confirm'}</button>
         </footer>
       </div>`;
@@ -215,7 +248,7 @@
     if (shiftKey && state.anchorKey) {
       const anchorIndex = entry.branches.findIndex(item => keyOf(repoId, item.remote, item.name) === state.anchorKey);
       if (anchorIndex >= 0) {
-        if (!additive) { state.selected.clear(); }
+        if (!additive) { clearSelectedFor(repoId); }
         const start = Math.min(anchorIndex, index);
         const end = Math.max(anchorIndex, index);
         for (let position = start; position <= end; position++) {
@@ -228,7 +261,7 @@
       else { select(key); }
       state.anchorKey = key;
     } else {
-      state.selected.clear();
+      clearSelectedFor(repoId);
       select(key);
       state.anchorKey = key;
     }
@@ -248,10 +281,14 @@
       }
       const query = state.query.trim();
       const entry = state.cache[repoId];
-      if (!entry || (!entry.loaded && !entry.loading) || (entry.errors.length && !entry.branches.length && !entry.loading) || entry.query !== query) {
+      if (!entry || (!entry.loaded && !entry.loading) || entry.query !== query) {
         loadBranches(repoId, query, 1, true);
       } else {
         render();
+        if (entry.loaded && !entry.loading && !entry.refreshing && !entry.loadingMore) {
+          // 已经加载过的仓库保留现有列表，只在后台同步期间新出现的分支。
+          loadBranches(repoId, query, 1, true);
+        }
       }
       return;
     }
@@ -266,10 +303,18 @@
     const action = event.target.closest('[data-action]');
     if (!action || action.disabled) { return; }
     const name = action.dataset.action;
-    if (name === 'clear-selected' && !state.pulling) {
-      state.selected.clear();
-      state.anchorKey = undefined;
-      render();
+    if (name === 'clear-all' && !state.pulling) {
+      if (state.selected.size) {
+        state.selected.clear();
+        state.anchorKey = undefined;
+        render();
+      }
+    } else if (name === 'clear-active' && !state.pulling) {
+      const repoId = state.activeRepoId;
+      if (repoId && clearSelectedFor(repoId)) {
+        state.anchorKey = undefined;
+        render();
+      }
     } else if (name === 'reload' && !state.pulling && !state.refreshingRepos) {
       clearTimeout(state.searchTimer);
       state.banner = undefined;
@@ -280,7 +325,7 @@
     } else if (name === 'load-more' && !state.pulling) {
       const repoId = state.activeRepoId;
       const entry = repoId ? state.cache[repoId] : undefined;
-      if (repoId && entry && entry.loaded && entry.hasMore && !entry.loading && !entry.loadingMore) {
+      if (repoId && entry && entry.loaded && entry.hasMore && !entry.loading && !entry.refreshing && !entry.loadingMore) {
         loadBranches(repoId, entry.query, entry.page + 1, false);
       }
     } else if (name === 'pull' && !state.pulling && state.selected.size) {
@@ -337,27 +382,46 @@
       for (const [key, target] of [...state.selected.entries()]) { if (!ids.has(target.repoId)) { state.selected.delete(key); } }
       if (message.refreshed) {
         clearTimeout(state.searchTimer);
-        state.cache = {};
-        state.progress.clear();
+        for (const key of [...state.progress.keys()]) {
+          const target = JSON.parse(key);
+          if (!ids.has(target[0])) { state.progress.delete(key); }
+        }
         state.anchorKey = undefined;
-        state.activeRepoId = undefined;
-        state.query = '';
       }
       if (!ids.has(state.activeRepoId)) {
         state.activeRepoId = undefined;
         state.query = '';
       }
+      if (!state.activeRepoId && state.repos.length) {
+        // 打开页面或重新扫描后自动选中第一个仓库，立即开始加载远程分支。
+        state.activeRepoId = state.repos[0].id;
+        state.query = '';
+        state.anchorKey = undefined;
+        clearTimeout(state.searchTimer);
+        loadBranches(state.activeRepoId, '', 1, true);
+        return;
+      }
       render();
+      if (message.refreshed && state.activeRepoId && !state.pulling) {
+        const entry = state.cache[state.activeRepoId];
+        if (!entry || !entry.loadingMore) {
+          loadBranches(state.activeRepoId, state.query.trim(), 1, true);
+        }
+      }
     } else if (message.type === 'branches') {
       const repoId = message.repoId;
       const entry = state.cache[repoId];
       if (!entry) { return; }
       if (message.requestId !== undefined && entry.pendingRequestId !== message.requestId) { return; }
-      const incoming = Array.isArray(message.branches) ? message.branches : [];
+      const incoming = markPulledBranches(repoId, Array.isArray(message.branches) ? message.branches : []);
       const errors = Array.isArray(message.errors) ? message.errors : [];
-      const isAppend = typeof message.page === 'number' && message.page > 1 && entry.branches.length > 0 && entry.query === (message.query || entry.query);
-      entry.loading = false;
-      entry.loadingMore = false;
+      const partial = message.partial === true;
+      const isAppend = !partial && typeof message.page === 'number' && message.page > 1 && entry.branches.length > 0 && entry.query === (message.query || entry.query);
+      if (!partial) {
+        entry.loading = false;
+        entry.refreshing = false;
+        entry.loadingMore = false;
+      }
       entry.errors = errors;
       if (typeof message.query === 'string') { entry.query = message.query; }
       if (isAppend) {
@@ -368,6 +432,15 @@
           entry.page = typeof message.page === 'number' ? message.page : entry.page;
           entry.total = typeof message.total === 'number' ? message.total : entry.total;
           entry.hasMore = !!message.hasMore;
+        }
+      } else if (partial) {
+        // 中间结果先把已探测到的分支显示出来，提交元数据补齐后由最终结果替换并重新排序。
+        entry.hasMore = false;
+        if (incoming.length) {
+          entry.branches = incoming;
+          entry.page = typeof message.page === 'number' ? message.page : 1;
+          entry.total = typeof message.total === 'number' ? message.total : incoming.length;
+          entry.loaded = true;
         }
       } else {
         entry.branches = incoming;

@@ -62,12 +62,17 @@ function actionTarget(dataset, disabled = false) {
   return target;
 }
 
+function repoTarget(repoId) {
+  const target = { dataset: { repoId }, closest(selector) { return selector === '[data-repo-id]' ? target : null; } };
+  return target;
+}
+
 function selectedBranches(html) {
   return [...html.matchAll(/class="branch-item selected[^"]*"[^>]*data-branch-key="([^"]*)"/g)]
     .map(match => JSON.parse(match[1].replace(/&quot;/g, '"'))[2]);
 }
 
-test('should render local repositories and remote branch pages from host messages', () => {
+test('should auto-load the first repository and display remote branches progressively', () => {
   const page = createPullPage();
   assert.deepEqual(page.posted.map(message => message.type), ['ready']);
   assert.ok(page.html().includes('Loading local repositories'));
@@ -81,19 +86,28 @@ test('should render local repositories and remote branch pages from host message
   assert.ok(page.html().includes('>Reload</button>'));
   assert.ok(page.html().includes('alpha'));
   assert.ok(page.html().includes('beta'));
-  assert.ok(page.html().includes('Select a repository to view its remote branches.'));
 
-  const repoButton = {
-    dataset: { repoId: alpha.id },
-    closest(selector) { return selector === '[data-repo-id]' ? this : null; }
-  };
-  page.click(repoButton);
   const request = page.posted.find(message => message.type === 'loadBranches');
-  assert.ok(request);
+  assert.ok(request, 'Opening the page starts loading the first repository without a click.');
   assert.equal(request.repoId, alpha.id);
   assert.equal(request.page, 1);
   assert.equal(request.refresh, true);
   assert.equal(request.query, '');
+  assert.ok(page.html().includes('Remote branches · alpha'));
+  assert.ok(page.html().includes('Loading remote branches…'));
+  assert.ok(page.html().includes('class="branch-loading"'));
+
+  page.send({
+    type: 'branches', repoId: alpha.id, requestId: request.requestId, partial: true, page: 1, pageSize: 20, total: 3, hasMore: false, query: '', errors: [],
+    branches: [
+      { remote: 'origin', name: 'main', oid: 'a'.repeat(40), local: true, updatedAt: 1700000000 },
+      { remote: 'origin', name: 'feature/login', oid: 'b'.repeat(40), local: false, updatedAt: 0 },
+      { remote: 'origin', name: 'feature/logout', oid: 'c'.repeat(40), local: false, updatedAt: 0 }
+    ]
+  });
+  assert.ok(page.html().includes('feature/login'), 'Detected branch names appear before commit metadata is fetched.');
+  assert.ok(page.html().includes('feature/logout'));
+  assert.ok(page.html().includes('class="branch-loading"'), 'The page still indicates that commit metadata is loading.');
 
   page.send({
     type: 'branches', repoId: alpha.id, requestId: request.requestId, page: 1, pageSize: 20, total: 3, hasMore: false, query: '', errors: [],
@@ -103,7 +117,7 @@ test('should render local repositories and remote branch pages from host message
       { remote: 'origin', name: 'feature/logout', oid: 'c'.repeat(40), local: false, updatedAt: 1700000200 }
     ]
   });
-  assert.ok(page.html().includes('Remote branches · alpha'));
+  assert.ok(page.html().includes('Remote branches · alpha · 3'));
   assert.ok(page.html().includes('feature/login'));
   assert.ok(page.html().includes('origin'));
   assert.ok(page.html().includes('class="branch-icon"'));
@@ -114,6 +128,7 @@ test('should render local repositories and remote branch pages from host message
   assert.ok(page.html().includes('<span class="pill remote">origin</span>'), 'Remote branches keep a distinct origin/remote tag.');
   assert.match(page.html(), /class="pull-button"[^>]*disabled[^>]*>Confirm<\/button>/, 'The footer action is labeled Confirm and starts disabled without a selection.');
   assert.ok(!page.html().includes('Pull selected'));
+  assert.ok(!page.html().includes('class="branch-loading"'), 'The loading indicator disappears after the final result arrives.');
 
   const login = branchTarget(alpha.id, 'origin', 'feature/login', 1);
   const logout = branchTarget(alpha.id, 'origin', 'feature/logout', 2);
@@ -134,7 +149,7 @@ test('should render local repositories and remote branch pages from host message
   assert.deepEqual(selectedBranches(page.html()), ['feature/logout'], 'Local branches cannot be selected.');
 
   page.click(login);
-  assert.deepEqual(selectedBranches(page.html()), ['feature/login'], 'A plain click replaces the selection.');
+  assert.deepEqual(selectedBranches(page.html()), ['feature/login'], 'A plain click replaces the selection in the current repository.');
   page.click(logout, { shiftKey: true });
   assert.deepEqual(selectedBranches(page.html()), ['feature/login', 'feature/logout'], 'Shift+click selects the visible range and skips local branches.');
 
@@ -143,12 +158,159 @@ test('should render local repositories and remote branch pages from host message
   assert.ok(page.html().includes('>Reloading…</button>'));
   assert.match(page.html(), /data-action="reload"[^>]*disabled/);
 
-  // 刷新后重新发布仓库列表时，缓存字典仍能正确清理已不存在的仓库。
+  // 重新扫描仓库后保留仍然存在的仓库及其已加载分支，只对当前仓库发起后台增量同步。
+  const requestsBeforeRescan = page.posted.filter(message => message.type === 'loadBranches').length;
   assert.doesNotThrow(() => page.send({ type: 'repos', repos: [alpha, gamma], refreshed: true }));
   assert.ok(page.html().includes('gamma'));
   assert.ok(!page.html().includes('>beta<'));
   assert.ok(page.html().includes('>Reload</button>'));
-  assert.ok(page.html().includes('Select a repository to view its remote branches.'));
+  assert.ok(page.html().includes('feature/login'), 'Rescanning repositories keeps branches that were already loaded.');
+  assert.ok(!page.html().includes('Loading remote branches…'));
+  const requestsAfterRescan = page.posted.filter(message => message.type === 'loadBranches');
+  assert.equal(requestsAfterRescan.length, requestsBeforeRescan + 1);
+  assert.equal(requestsAfterRescan.at(-1).repoId, alpha.id);
+  assert.equal(requestsAfterRescan.at(-1).refresh, true);
+});
+
+test('should keep selections across repositories, clear them from pane headers and pull every selected target', () => {
+  const page = createPullPage();
+  const alpha = { id: 'C:\\work\\alpha', name: 'alpha', root: 'C:\\work\\alpha', branch: 'main' };
+  const beta = { id: 'C:\\work\\beta', name: 'beta', root: 'C:\\work\\beta', branch: 'main' };
+  page.send({ type: 'repos', repos: [alpha, beta] });
+  const alphaRequest = page.posted.find(message => message.type === 'loadBranches');
+  assert.equal(alphaRequest.repoId, alpha.id);
+  page.send({
+    type: 'branches', repoId: alpha.id, requestId: alphaRequest.requestId, page: 1, pageSize: 20, total: 3, hasMore: false, query: '', errors: [],
+    branches: [
+      { remote: 'origin', name: 'main', oid: 'a'.repeat(40), local: true, updatedAt: 1700000000 },
+      { remote: 'origin', name: 'feature/login', oid: 'b'.repeat(40), local: false, updatedAt: 1700000100 },
+      { remote: 'origin', name: 'feature/logout', oid: 'c'.repeat(40), local: false, updatedAt: 1700000200 }
+    ]
+  });
+  page.click(branchTarget(alpha.id, 'origin', 'feature/login', 1));
+  assert.deepEqual(selectedBranches(page.html()), ['feature/login']);
+
+  page.click(repoTarget(beta.id));
+  const betaRequest = page.posted.filter(message => message.type === 'loadBranches').at(-1);
+  assert.equal(betaRequest.repoId, beta.id);
+  assert.equal(betaRequest.refresh, true);
+  page.send({
+    type: 'branches', repoId: beta.id, requestId: betaRequest.requestId, page: 1, pageSize: 20, total: 3, hasMore: false, query: '', errors: [],
+    branches: [
+      { remote: 'origin', name: 'main', oid: 'd'.repeat(40), local: true, updatedAt: 1700000000 },
+      { remote: 'origin', name: 'beta-one', oid: 'e'.repeat(40), local: false, updatedAt: 1700000100 },
+      { remote: 'origin', name: 'beta-two', oid: 'f'.repeat(40), local: false, updatedAt: 1700000200 }
+    ]
+  });
+  page.click(branchTarget(beta.id, 'origin', 'beta-one', 1));
+  assert.deepEqual(selectedBranches(page.html()), ['beta-one']);
+  assert.ok(page.html().includes('2 branches in 2 repositories'), 'Switching repositories keeps selections made in the previous repository.');
+  assert.equal((page.html().match(/<span class="repo-count">/g) || []).length, 2);
+
+  const html = page.html();
+  const footer = html.slice(html.indexOf('<footer class="page-footer">'), html.indexOf('</footer>'));
+  assert.ok(!footer.includes('Clear'), 'The clear action no longer sits beside Confirm.');
+  const reposPane = html.slice(html.indexOf('<aside class="repos-pane">'), html.indexOf('</aside>'));
+  const branchesPane = html.slice(html.indexOf('<section class="branches-pane">'), html.indexOf('</section>'));
+  const reposTitle = reposPane.slice(0, reposPane.indexOf('<div class="repo-list">'));
+  const branchesHeader = branchesPane.slice(0, branchesPane.indexOf('class="branch-list"'));
+  assert.match(reposTitle, /data-action="clear-all"/, 'The Local repositories header owns the button that clears every repository selection.');
+  assert.match(branchesHeader, /data-action="clear-active"/, 'The Remote branches header owns the button that clears only the current repository selection.');
+  assert.ok(!reposPane.includes('data-action="clear-active"') && !branchesPane.includes('data-action="clear-all"'));
+  assert.ok(!html.includes('clear-selected'));
+
+  page.click(actionTarget({ action: 'clear-active' }));
+  assert.deepEqual(selectedBranches(page.html()), []);
+  assert.ok(page.html().includes('1 branch in 1 repository'), 'Clearing the Remote branches header only removes selections in the current repository.');
+  assert.equal((page.html().match(/<span class="repo-count">/g) || []).length, 1);
+  assert.match(page.html(), /data-action="clear-active"[^>]*disabled/);
+
+  page.click(actionTarget({ action: 'clear-all' }));
+  assert.ok(page.html().includes('Select branches to pull.'));
+  assert.equal((page.html().match(/<span class="repo-count">/g) || []).length, 0);
+  assert.match(page.html(), /class="pull-button"[^>]*disabled[^>]*>Confirm<\/button>/);
+  assert.match(page.html(), /data-action="clear-all"[^>]*disabled/);
+
+  page.click(branchTarget(beta.id, 'origin', 'beta-one', 1));
+  page.click(repoTarget(alpha.id));
+  page.click(branchTarget(alpha.id, 'origin', 'feature/login', 1));
+  page.click(branchTarget(alpha.id, 'origin', 'feature/logout', 2), { ctrlKey: true });
+  assert.deepEqual(selectedBranches(page.html()), ['feature/login', 'feature/logout']);
+  assert.ok(page.html().includes('3 branches in 2 repositories'));
+
+  page.click(actionTarget({ action: 'pull' }));
+  const pull = page.posted.filter(message => message.type === 'pull').at(-1);
+  assert.ok(pull);
+  assert.deepEqual(
+    Array.from(pull.targets, target => `${target.repoId}/${target.remote}/${target.name}`).sort(),
+    [`${alpha.id}/origin/feature/login`, `${alpha.id}/origin/feature/logout`, `${beta.id}/origin/beta-one`].sort(),
+    'Confirm submits every selected branch from every repository.'
+  );
+  assert.match(page.html(), /class="pull-button"[^>]*disabled[^>]*>Pulling…<\/button>/);
+});
+
+test('should keep loaded branches visible and merge newly appeared branches when refreshing a repository', () => {
+  const page = createPullPage();
+  const alpha = { id: 'C:\\work\\alpha', name: 'alpha', root: 'C:\\work\\alpha', branch: 'main' };
+  page.send({ type: 'repos', repos: [alpha] });
+  const initial = page.posted.find(message => message.type === 'loadBranches');
+  page.send({
+    type: 'branches', repoId: alpha.id, requestId: initial.requestId, page: 1, pageSize: 20, total: 3, hasMore: true, query: '', errors: [],
+    branches: [
+      { remote: 'origin', name: 'feature/logout', oid: 'c'.repeat(40), local: false, updatedAt: 1700000200 },
+      { remote: 'origin', name: 'feature/login', oid: 'b'.repeat(40), local: false, updatedAt: 1700000100 },
+      { remote: 'origin', name: 'main', oid: 'a'.repeat(40), local: true, updatedAt: 1700000000 }
+    ]
+  });
+  page.click(branchTarget(alpha.id, 'origin', 'feature/login', 1));
+  assert.deepEqual(selectedBranches(page.html()), ['feature/login']);
+
+  page.click(repoTarget(alpha.id));
+  const refresh = page.posted.filter(message => message.type === 'loadBranches').at(-1);
+  assert.notEqual(refresh.requestId, initial.requestId);
+  assert.equal(refresh.refresh, true);
+  assert.ok(page.html().includes('feature/login'), 'Refreshing an already loaded repository keeps its branches displayed.');
+  assert.ok(page.html().includes('feature/logout'));
+  assert.ok(!page.html().includes('Loading remote branches…'));
+  assert.ok(page.html().includes('class="branch-loading"'), 'Background refresh shows a subtle loading indicator.');
+  assert.ok(!page.html().includes('Load more'), 'Pagination waits for the final refreshed result.');
+  assert.deepEqual(selectedBranches(page.html()), ['feature/login'], 'Refreshing keeps the current selection.');
+
+  // 宿主依次推送缓存快照、远程探测到的分支列表（含新分支）与补齐元数据后的最终结果。
+  page.send({
+    type: 'branches', repoId: alpha.id, requestId: refresh.requestId, partial: true, page: 1, pageSize: 20, total: 3, hasMore: false, query: '', errors: [],
+    branches: [
+      { remote: 'origin', name: 'feature/logout', oid: 'c'.repeat(40), local: false, updatedAt: 1700000200 },
+      { remote: 'origin', name: 'feature/login', oid: 'b'.repeat(40), local: false, updatedAt: 1700000100 },
+      { remote: 'origin', name: 'main', oid: 'a'.repeat(40), local: true, updatedAt: 1700000000 }
+    ]
+  });
+  page.send({
+    type: 'branches', repoId: alpha.id, requestId: refresh.requestId, partial: true, page: 1, pageSize: 20, total: 4, hasMore: false, query: '', errors: [],
+    branches: [
+      { remote: 'origin', name: 'feature/logout', oid: 'c'.repeat(40), local: false, updatedAt: 1700000200 },
+      { remote: 'origin', name: 'feature/login', oid: 'b'.repeat(40), local: false, updatedAt: 1700000100 },
+      { remote: 'origin', name: 'main', oid: 'a'.repeat(40), local: true, updatedAt: 1700000000 },
+      { remote: 'origin', name: 'feature/new', oid: 'd'.repeat(40), local: false, updatedAt: 0 }
+    ]
+  });
+  assert.ok(page.html().includes('feature/new'), 'Newly appeared branches are shown before their metadata arrives.');
+  assert.ok(page.html().includes('class="branch-loading"'));
+
+  page.send({
+    type: 'branches', repoId: alpha.id, requestId: refresh.requestId, page: 1, pageSize: 20, total: 4, hasMore: false, query: '', errors: [],
+    branches: [
+      { remote: 'origin', name: 'feature/new', oid: 'd'.repeat(40), local: false, updatedAt: 1700000300 },
+      { remote: 'origin', name: 'feature/logout', oid: 'c'.repeat(40), local: false, updatedAt: 1700000200 },
+      { remote: 'origin', name: 'feature/login', oid: 'b'.repeat(40), local: false, updatedAt: 1700000100 },
+      { remote: 'origin', name: 'main', oid: 'a'.repeat(40), local: true, updatedAt: 1700000000 }
+    ]
+  });
+  assert.ok(page.html().includes('Remote branches · alpha · 4'));
+  assert.ok(page.html().includes('feature/new'));
+  assert.ok(!page.html().includes('class="branch-loading"'));
+  assert.ok(page.html().indexOf('feature/new') < page.html().indexOf('feature/logout'), 'The final result replaces the temporary ordering.');
+  assert.deepEqual(selectedBranches(page.html()), ['feature/login']);
 });
 
 test('should right-align the Confirm footer action, unify button geometry and color local and remote tags differently', () => {
@@ -256,6 +418,80 @@ test('should pull targets from different repositories concurrently while seriali
     assert.equal(refreshCalls, 1);
     assert.deepEqual(reloaded.repos, []);
     assert.ok(messages.findIndex(message => message.type === 'reposLoading') < messages.indexOf(reloaded));
+  } finally {
+    Module._load = originalLoad;
+    host?.dispose();
+    delete require.cache[modulePath];
+  }
+});
+
+test('should forward partial branch snapshots before the final page result', async () => {
+  const messages = [];
+  let handler;
+  const disposable = () => ({ dispose() {} });
+  const panel = {
+    webview: {
+      cspSource: 'vscode-webview:', options: {}, html: '',
+      asWebviewUri: uri => uri,
+      postMessage: async message => { messages.push(message); return true; },
+      onDidReceiveMessage: callback => { handler = callback; return disposable(); }
+    },
+    reveal() {},
+    onDidDispose: () => disposable(),
+    dispose() {}
+  };
+  const vscode = {
+    Uri: { joinPath: (base, ...parts) => ({ fsPath: join(base.fsPath, ...parts) }) },
+    ViewColumn: { Active: -1 },
+    window: { createWebviewPanel: () => panel }
+  };
+  const originalLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === 'vscode') { return vscode; }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  const modulePath = require.resolve('../dist/features/pullRemote/pullPage.js');
+  // 其他面板测试可能缓存了依赖旧 vscode 替身的模块，这里一并重新加载以绑定当前替身。
+  for (const cached of [modulePath, require.resolve('../dist/editorPanel.js'), require.resolve('../dist/webviewHtml.js')]) { delete require.cache[cached]; }
+  let host;
+  try {
+    const { PullBranchesPanel } = require('../dist/features/pullRemote/pullPage.js');
+    const logger = { begin: () => ({ info() {}, warn() {}, end() {}, fail() {} }), debug() {}, info() {}, warn() {}, error() {} };
+    const partial = { branches: [{ remote: 'origin', name: 'fresh', oid: 'a'.repeat(40), updatedAt: 0, local: false }], errors: [], page: 1, pageSize: 20, total: 1, hasMore: false, query: '' };
+    const final = { branches: [{ remote: 'origin', name: 'fresh', oid: 'a'.repeat(40), updatedAt: 1700000000, local: false }], errors: [], page: 1, pageSize: 20, total: 1, hasMore: false, query: '' };
+    const partialHandlers = [];
+    host = new PullBranchesPanel({ fsPath: 'extension' }, {
+      getRepos: () => [{ id: 'alpha', name: 'alpha', root: 'alpha' }],
+      refreshRepos: async () => [],
+      loadBranches: async (repoId, request, onPartial) => {
+        assert.equal(repoId, 'alpha');
+        partialHandlers.push(onPartial);
+        if (onPartial) { onPartial(partial); }
+        return final;
+      },
+      pullTarget: async () => ({ ok: true }),
+      onDispose() {},
+      logger
+    });
+    handler({ type: 'loadBranches', repoId: 'alpha', query: '', page: 1, pageSize: 20, refresh: true, requestId: 11 });
+    const deadline = Date.now() + 2000;
+    while (!messages.some(message => message.type === 'branches' && message.partial !== true) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    const partialMessage = messages.find(message => message.type === 'branches' && message.partial === true);
+    const finalMessage = messages.find(message => message.type === 'branches' && message.partial !== true);
+    assert.ok(partialMessage && finalMessage);
+    assert.equal(partialMessage.requestId, 11);
+    assert.deepEqual(partialMessage.branches, partial.branches);
+    assert.equal(finalMessage.requestId, 11);
+    assert.deepEqual(finalMessage.branches, final.branches);
+    assert.ok(messages.indexOf(partialMessage) < messages.indexOf(finalMessage), 'The partial snapshot is posted before the final list.');
+
+    handler({ type: 'loadBranches', repoId: 'alpha', query: '', page: 2, pageSize: 20, refresh: false, requestId: 12 });
+    while (partialHandlers.length < 2 && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(partialHandlers[1], undefined, 'Later pages are appended in one piece and do not publish partial snapshots.');
   } finally {
     Module._load = originalLoad;
     host?.dispose();

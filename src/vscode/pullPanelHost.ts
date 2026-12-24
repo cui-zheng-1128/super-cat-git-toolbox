@@ -23,11 +23,13 @@ export class PullPanelHost {
     this.panel = new PullBranchesPanel(this.ports.extensionUri, {
       getRepos: this.ports.getRepos,
       refreshRepos: this.ports.refreshRepos,
-      loadBranches: async (repoId, request) => {
+      loadBranches: async (repoId, request, onPartial) => {
         const fallback = { branches: [], page: request.page, pageSize: request.pageSize, total: 0, hasMore: false, query: request.query };
         const root = this.ports.findRepoRoot(repoId);
         if (!root) { return { ...fallback, errors: ['This repository is no longer available.'] }; }
-        const result = await vscode.commands.executeCommand<PullPageBranchResult | undefined>('superCat.listRemoteBranches', root, request);
+        const result = await vscode.commands.executeCommand<PullPageBranchResult | undefined>('superCat.listRemoteBranches', root, {
+          query: request.query, page: request.page, pageSize: request.pageSize, refresh: request.refresh, onPartial
+        });
         return result ?? { ...fallback, errors: ['Remote branches are not available.'] };
       },
       pullTarget: async (target: PullPageTarget) => {

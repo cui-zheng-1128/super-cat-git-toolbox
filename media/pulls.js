@@ -57,7 +57,7 @@
     const expanded = !!row.expanded;
     const toggleTitle = row.groupsExpanded ? 'Collapse Workflows' : 'Expand Workflows';
     const toggleIcon = row.groupsExpanded ? ICONS.collapseAll : ICONS.expandAll;
-    const actions = row.hasGroups
+    const actions = expanded && row.hasGroups
       ? iconButton('togglePullGroups', toggleTitle, toggleIcon, `data-expand="${row.groupsExpanded ? 'false' : 'true'}"`)
         + refreshAction(row, 'refreshPull', 'Refresh Workflows')
       : '';
@@ -65,19 +65,19 @@
       <div class="tree-content" style="padding-left:${paddingFor(row)}px">
         <span class="pr-icon">${iconMarkup(row.icon || 'git-pull-request')}</span>
         ${rowLabel(row)}
-        <span class="row-actions">${actions}</span>
+        ${actions ? `<span class="row-actions">${actions}</span>` : ''}
       </div>
     </div>`;
   }
 
   function renderWorkflow(row) {
     const expanded = !!row.expanded;
-    const refresh = refreshAction(row, 'refreshWorkflow', 'Refresh Runs');
+    const refresh = expanded ? refreshAction(row, 'refreshWorkflow', 'Refresh Runs') : '';
     return `<div class="row workflow-row${expanded ? ' expanded' : ''}" role="treeitem" aria-expanded="${expanded}" data-node-id="${esc(row.id)}" data-kind="workflow" tabindex="0" title="${esc(row.tooltip || row.label)}">
       <div class="tree-content" style="padding-left:${paddingFor(row)}px">
         <span class="twisty${expanded ? ' open' : ''}">${ICONS.chevron}</span>
         ${rowLabel(row)}
-        <span class="row-actions">${refresh}</span>
+        ${refresh ? `<span class="row-actions">${refresh}</span>` : ''}
       </div>
     </div>`;
   }

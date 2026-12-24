@@ -18,11 +18,12 @@ export type PullPageBranchResult = {
   query: string;
 };
 export type PullPageTargetResult = { ok: boolean; error?: string };
+export type PullPageBranchPartial = (result: PullPageBranchResult) => void;
 
 type PullPageOptions = {
   getRepos: () => PullPageRepo[];
   refreshRepos: () => Promise<PullPageRepo[]>;
-  loadBranches: (repoId: string, request: PullPageBranchRequest) => Promise<PullPageBranchResult>;
+  loadBranches: (repoId: string, request: PullPageBranchRequest, onPartial?: PullPageBranchPartial) => Promise<PullPageBranchResult>;
   pullTarget: (target: PullPageTarget) => Promise<PullPageTargetResult>;
   onDispose: () => void;
   logger: Logger;
@@ -193,7 +194,12 @@ export class PullBranchesPanel extends EditorWebviewPanel<PullPageOptions> {
       return;
     }
     try {
-      const result = await this.options.loadBranches(repoId, request);
+      const onPartial = request.page === 1 ? (partial: PullPageBranchResult) => {
+        if (this.disposed) { return; }
+        this.options.logger.debug('pull-page', '发布远程分支中间结果', { repoId, total: partial.total, returned: partial.branches.length });
+        this.post({ type: 'branches', repoId, ...partial, requestId: request.requestId, partial: true });
+      } : undefined;
+      const result = await this.options.loadBranches(repoId, request, onPartial);
       if (this.disposed) { span.info('页面已销毁，丢弃分支列表'); return; }
       span.end({ total: result.total, returned: result.branches.length, errors: result.errors.length, hasMore: result.hasMore });
       this.post({ type: 'branches', repoId, ...result, requestId: request.requestId });

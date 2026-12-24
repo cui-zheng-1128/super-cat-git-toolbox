@@ -755,7 +755,7 @@ exports.run = async function run() {
         assert.ok(reposMessage.repos.some(repo => repo.id === alpha));
         assert.ok(reposMessage.repos.some(repo => repo.id === beta));
         assert.ok(reposMessage.repos.some(repo => repo.id === gamma));
-        assert.equal(panelMessages.filter(message => message.type === 'branches').length, 0, 'Remote branches must not load until a repository is clicked.');
+        assert.equal(panelMessages.filter(message => message.type === 'branches').length, 0, 'The panel only pushes branch lists after the page requests them.');
         await vscode.commands.executeCommand('superCat.pullRemoteBranch');
         assert.equal(panels.length, 1, 'Opening the pull page again should reveal the existing panel.');
         assert.equal(revealCount, 1);
@@ -788,7 +788,7 @@ exports.run = async function run() {
         assert.deepEqual(dateSearch.branches.map(branch => branch.name), ['date-new', 'date-old']);
 
         sendPanel({ type: 'loadBranches', repoId: alpha, query: '', page: 1, pageSize: 20, requestId: 1, refresh: true });
-        const alphaBranches = await waitFor(() => panelMessages.slice().reverse().find(message => message.type === 'branches' && message.repoId === alpha),
+        const alphaBranches = await waitFor(() => panelMessages.slice().reverse().find(message => message.type === 'branches' && message.repoId === alpha && message.partial !== true),
           'Pull page did not receive the alpha branch list.');
         assert.deepEqual(alphaBranches.errors, []);
         assert.equal(alphaBranches.requestId, 1);
@@ -800,7 +800,7 @@ exports.run = async function run() {
         assert.equal(alphaBranches.branches.find(branch => branch.remote === 'origin' && branch.name === 'main').local, true);
 
         sendPanel({ type: 'loadBranches', repoId: beta, query: '', page: 1, pageSize: 20, requestId: 1, refresh: true });
-        const betaBranches = await waitFor(() => panelMessages.find(message => message.type === 'branches' && message.repoId === beta),
+        const betaBranches = await waitFor(() => panelMessages.find(message => message.type === 'branches' && message.repoId === beta && message.partial !== true),
           'Pull page did not receive the beta branch list.');
         assert.deepEqual(betaBranches.errors, []);
         assert.equal(betaBranches.total, 27);
@@ -811,13 +811,13 @@ exports.run = async function run() {
         assert.equal(betaBranches.branches.find(branch => branch.name === 'beta-remote-two').local, false);
 
         sendPanel({ type: 'loadBranches', repoId: beta, query: 'k-21', page: 1, pageSize: 20, requestId: 2, refresh: false });
-        const betaSearch = await waitFor(() => panelMessages.find(message => message.type === 'branches' && message.repoId === beta && message.requestId === 2),
+        const betaSearch = await waitFor(() => panelMessages.find(message => message.type === 'branches' && message.repoId === beta && message.requestId === 2 && message.partial !== true),
           'Pull page did not receive the searched beta branch list.');
         assert.equal(betaSearch.total, 1);
         assert.deepEqual(betaSearch.branches.map(branch => branch.name), ['k-21']);
         assert.equal(betaSearch.hasMore, false);
         sendPanel({ type: 'loadBranches', repoId: beta, query: '', page: 2, pageSize: 20, requestId: 3, refresh: false });
-        const betaSecondPage = await waitFor(() => panelMessages.find(message => message.type === 'branches' && message.repoId === beta && message.requestId === 3),
+        const betaSecondPage = await waitFor(() => panelMessages.find(message => message.type === 'branches' && message.repoId === beta && message.requestId === 3 && message.partial !== true),
           'Pull page did not receive the second beta branch page.');
         assert.equal(betaSecondPage.page, 2);
         assert.equal(betaSecondPage.branches.length, 7);

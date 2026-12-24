@@ -6,6 +6,44 @@
   padding-left: 6px;
 }
 
+.repos-pane .pane-title,
+.branches-pane .pane-title {
+  gap: 8px;
+}
+
+.pane-title .pane-heading {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.pane-title .pane-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.pane-title .pane-clear {
+  min-width: 0;
+  height: 20px;
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.branch-loading {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+}
+
 .search-input {
   width: 100%;
   margin: 0 0 8px 0;

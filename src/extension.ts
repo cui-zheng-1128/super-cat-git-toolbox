@@ -1676,23 +1676,15 @@ export function activate(context: vscode.ExtensionContext) {
       setGitLogger(undefined);
     } }
   );
-  async function applyInitialViewLayout(): Promise<void> {
-    try {
-      // Pull Requests 视图保持在容器中可见，启动时强制折叠其仓库行。
-      pullsTree.collapseAll();
-      syncPullsToggleContext();
-      syncPullsWebview();
-    } catch (error) {
-      logger.debug('layout', 'Unable to collapse Pull Requests during activation', { error: describe(error) });
-    }
-    try {
-      await vscode.commands.executeCommand('superCat.branches.open', { preserveFocus: true });
-    } catch (error) {
-      logger.debug('layout', 'Unable to open Local Branches during activation', { error: describe(error) });
-    }
+  // 激活时只重置内部树状态，不调用任何打开、聚焦或切换视图的命令；界面仅由用户首次手动打开扩展视图时加载。
+  try {
+    pullsTree.collapseAll();
+    syncPullsToggleContext();
+    syncPullsWebview();
+  } catch (error) {
+    logger.debug('layout', 'Unable to collapse Pull Requests during activation', { error: describe(error) });
   }
 
   activation.end();
-  void applyInitialViewLayout();
   void refresh(true, true).catch(error => { if (!disposed) { report(error); } });
 }
